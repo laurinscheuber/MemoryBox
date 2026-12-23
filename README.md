@@ -26,6 +26,11 @@ Native macOS-App (Swift & SwiftUI, macOS 14.0+, Apple Silicon) zum schnellen abe
   - Medien-Kacheln mit Video-Dauer-Badge, Kamera-Badge aus EXIF-Daten (z. B. *Nikon Z fc*, *Osmo Action 5 Pro*) und Favoriten-Stern.
   - Lightbox mit Pfeiltasten-Navigation, Favoriten-Taste (`F`), EXIF-Details und Feld für Einzelnotizen.
   - Filterleiste für Suche nach Ort/Titel/Notiz, Medientyp (*Alle / Fotos / Videos / Favoriten*) und Kamera-Modell.
+- **Apple Fotos & Geteilte Alben (`ApplePhotosService`):**
+  - Optionaler automatischer Upload in **Apple Fotos** direkt nach verifiziertem Import (Checkbox *«Zusätzlich in Apple Fotos importieren»*) sowie jederzeit pro Tag, einzeln in der Lightbox oder gebündelt für den ganzen Reiseordner.
+  - Frei wählbares Ziel-Album in Apple Fotos (Standard: Name des Reiseordners) sowie konfigurierbarer RAW-Modus (*RAW+JPEG bündeln*, *RAW überspringen* oder *Alle einzeln*).
+  - Duplikat-Schutz direkt in `trip-data.json` (`applePhotosSyncedPaths`).
+  - Natives macOS Teilen-Menü (**«Geteiltes Album»**-Button nach dem Import, pro Tag und in der Lightbox) zum direkten Posten in iCloud *Geteilte Alben* (bevorzugt automatisch JPEG/HEIC & Videos bei RAW+JPEG-Paaren).
 - **Lokale Datenhaltung (`TripStore`):**
   - Alle Metadaten werden automatisch (mit Debounce) als menschenlesbare Datei `trip-data.json` direkt im gewählten Zielordner gespeichert.
 
