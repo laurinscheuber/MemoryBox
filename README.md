@@ -60,8 +60,26 @@ open MemoryBox.xcodeproj
 
 Hinweis: Die App Sandbox ist bewusst deaktiviert (`com.apple.security.app-sandbox = false`), damit uneingeschränkter Zugriff auf externe Volumes, PTP-Kameras und lokale Zielordner möglich ist.
 
-## Release-Build & GitHub Release erstellen
+## Release-Build, GitHub Release & Updates
 
+### Neue Version über GitHub Actions veröffentlichen
+Das Repository enthält den Workflow `.github/workflows/release.yml`. Sobald ein neuer Versionstag gepusht wird, baut GitHub Actions automatisch `MemoryBox.app` (Apple Silicon, Ad-hoc signiert) und veröffentlicht `MemoryBox-v<VERSION>.zip` als GitHub Release:
+
+```bash
+git push origin main
+git tag -a v1.2.0 -m "MemoryBox v1.2.0"
+git push origin v1.2.0
+```
+
+### Installierte App updaten
+- **Direkt in MemoryBox:** Menü **MemoryBox -> Nach Updates suchen…** (prüft GitHub Releases automatisch auch beim Start und installiert neue Versionen per 1-Klick inkl. Neustart).
+- **Per Terminal-Skript:**
+
+```bash
+./scripts/update.sh
+```
+
+### Lokales Release-Build (mit lokalem Xcode)
 Das Skript `scripts/release.sh` übernimmt Projekt-Generierung, Apple-Silicon-Release-Build (mit Ad-hoc Code Signing `CODE_SIGN_IDENTITY="-"`, ohne Apple Developer Account), ZIP-Verpackung via `ditto` und optional das Hochladen als GitHub Release via `gh`:
 
 ```bash

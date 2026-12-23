@@ -4,6 +4,7 @@ struct SidebarView: View {
     @Binding var selection: SidebarDestination?
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
+    let updateService: UpdateService
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,6 +70,33 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+
+            if let update = updateService.availableUpdate {
+                Divider()
+                Button {
+                    updateService.showingUpdateSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.white)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Update verfügbar")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("MemoryBox \(update.tagName) installieren")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.88))
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
 
             Divider()
 

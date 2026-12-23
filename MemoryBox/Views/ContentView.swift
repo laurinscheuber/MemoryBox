@@ -4,6 +4,7 @@ struct ContentView: View {
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
     let applePhotos: ApplePhotosService
+    @Bindable var updateService: UpdateService
 
     @State private var selection: SidebarDestination? = .timeline
     @State private var ingestViewModels: [String: IngestViewModel] = [:]
@@ -13,7 +14,8 @@ struct ContentView: View {
             SidebarView(
                 selection: $selection,
                 tripStore: tripStore,
-                deviceMonitor: deviceMonitor
+                deviceMonitor: deviceMonitor,
+                updateService: updateService
             )
         } detail: {
             detailContent
@@ -44,6 +46,9 @@ struct ContentView: View {
                 .background(.ultraThinMaterial)
                 .overlay(alignment: .top) { Divider() }
             }
+        }
+        .sheet(isPresented: $updateService.showingUpdateSheet) {
+            UpdateSheetView(updateService: updateService)
         }
     }
 
