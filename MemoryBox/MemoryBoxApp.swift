@@ -4,15 +4,18 @@ import SwiftUI
 struct MemoryBoxApp: App {
     @State private var tripStore = TripStore()
     @State private var deviceMonitor = DeviceMonitorService()
+    @State private var applePhotos = ApplePhotosService()
 
     var body: some Scene {
         WindowGroup("MemoryBox") {
             ContentView(
                 tripStore: tripStore,
-                deviceMonitor: deviceMonitor
+                deviceMonitor: deviceMonitor,
+                applePhotos: applePhotos
             )
             .onAppear {
                 deviceMonitor.startMonitoring()
+                applePhotos.refreshAuthorizationStatus()
             }
         }
         .defaultSize(width: 1280, height: 820)

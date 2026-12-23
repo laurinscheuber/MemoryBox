@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
+    let applePhotos: ApplePhotosService
 
     @State private var selection: SidebarDestination? = .timeline
     @State private var ingestViewModels: [String: IngestViewModel] = [:]
@@ -52,11 +53,13 @@ struct ContentView: View {
         case .timeline, .none:
             TimelineView(
                 tripStore: tripStore,
+                applePhotos: applePhotos,
                 favoritesOnlyMode: false
             )
         case .favorites:
             TimelineView(
                 tripStore: tripStore,
+                applePhotos: applePhotos,
                 favoritesOnlyMode: true
             )
         case .device(let deviceID):
@@ -65,7 +68,8 @@ struct ContentView: View {
                     device: device,
                     viewModel: viewModel(for: deviceID),
                     deviceMonitor: deviceMonitor,
-                    tripStore: tripStore
+                    tripStore: tripStore,
+                    applePhotos: applePhotos
                 )
                 .id(deviceID)
             } else {

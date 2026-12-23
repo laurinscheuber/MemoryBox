@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TimelineView: View {
     let tripStore: TripStore
+    let applePhotos: ApplePhotosService
     let favoritesOnlyMode: Bool
 
     @State private var searchText: String = ""
@@ -9,6 +10,7 @@ struct TimelineView: View {
     @State private var selectedCamera: String = ""
     @State private var sortOrder: DaySortOrder = .newestFirst
     @State private var lightboxItemID: String?
+    @State private var showingApplePhotosPopover: Bool = false
 
     private var effectiveMediaFilter: LibraryMediaFilter {
         favoritesOnlyMode ? .favorites : mediaFilter
@@ -40,6 +42,10 @@ struct TimelineView: View {
                 VStack(spacing: 0) {
                     filterToolbar
                     Divider()
+                    if applePhotos.isUploading, let progress = applePhotos.uploadProgress {
+                        applePhotosProgressBanner(progress)
+                        Divider()
+                    }
                     timelineContent
                 }
             }
@@ -51,6 +57,7 @@ struct TimelineView: View {
                     index: currentIndex,
                     totalCount: flattenedVisibleItems.count,
                     tripStore: tripStore,
+                    applePhotos: applePhotos,
                     onPrevious: {
                         navigateLightbox(by: -1)
                     },
@@ -74,6 +81,24 @@ struct TimelineView: View {
         }
         .onKeyboardCommand(enabled: lightboxItemID != nil) { command in
             handleLightboxKeyCommand(command)
+        }
+        .alert(
+            applePhotosReportTitle(applePhotos.lastUploadReport),
+            isPresented: Binding(
+                get: { applePhotos.lastUploadReport != nil },
+                set: { if !$0 { applePhotos.lastUploadReport = nil } }
+            ),
+            presenting: applePhotos.lastUploadReport
+        ) { _ in
+            Button("Apple Fotos öffnen") {
+                applePhotos.lastUploadReport = nil
+                applePhotos.openApplePhotosApp()
+            }
+            Button("OK", role: .cancel) {
+                applePhotos.lastUploadReport = nil
+            }
+        } message: { report in
+            Text(applePhotosReportMessage(report))
         }
     }
 
@@ -156,6 +181,34 @@ struct TimelineView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
+
+                Button {
+                    showingApplePhotosPopover.toggle()
+                } label: {
+                    let unsynced = tripStore.unsyncedApplePhotosItems(from: tripStore.libraryItems).count
+                    HStack(spacing: 5) {
+                        Image(systemName: unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud")
+                            .foregroundStyle(unsynced > 0 ? Color.accentColor : Color.green)
+                        Text("Apple Fotos")
+                        if unsynced > 0 {
+                            Text("\(unsynced)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
+                    ApplePhotosSettingsPopover(
+                        tripStore: tripStore,
+                        applePhotos: applePhotos,
+                        showBulkUploadAction: true
+                    )
+                }
+                .help("Apple-Fotos-Import & Ziel-Album verwalten")
 
                 Button {
                     tripStore.scanLibrary()
@@ -241,6 +294,7 @@ struct TimelineView: View {
                         DaySectionView(
                             dayGroup: group,
                             tripStore: tripStore,
+                            applePhotos: applePhotos,
                             onSelectItem: { item in
                                 lightboxItemID = item.id
                             }
@@ -270,6 +324,63 @@ struct TimelineView: View {
             return "Markiere deine schönsten Fotos und Videos mit dem Stern-Symbol, um sie hier gesammelt anzuzeigen."
         }
         return "Passe die Suche oder die Filterleiste oben an."
+    }
+
+    // MARK: - Apple Photos Progress & Alerts
+
+    private func applePhotosProgressBanner(_ progress: ApplePhotosSyncProgress) -> some View {
+        HStack(spacing: 14) {
+            ProgressView(value: progress.fractionCompleted)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 300)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Importiere in Apple Fotos (\(progress.completedCount)/\(progress.totalCount))…")
+                    .font(.subheadline.weight(.medium))
+                Text(progress.currentFilename)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("Abbrechen", role: .cancel) {
+                applePhotos.cancelCurrentUpload()
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private func applePhotosReportTitle(_ report: ApplePhotosUploadOutcome?) -> String {
+        guard let report else { return "Apple Fotos" }
+        if report.wasCancelled { return "Apple-Fotos-Import abgebrochen" }
+        if !report.errors.isEmpty { return "Apple-Fotos-Import mit Hinweisen" }
+        return "Apple-Fotos-Import abgeschlossen"
+    }
+
+    private func applePhotosReportMessage(_ report: ApplePhotosUploadOutcome) -> String {
+        var lines: [String] = []
+        if report.importedAssetCount > 0 {
+            if let album = report.albumName {
+                lines.append("\(report.importedAssetCount) Medien wurden in Apple Fotos (Album «\(album)») importiert.")
+            } else {
+                lines.append("\(report.importedAssetCount) Medien wurden in deine Apple-Fotos-Mediathek importiert.")
+            }
+        } else if report.errors.isEmpty {
+            lines.append("Alle Medien sind bereits in Apple Fotos vorhanden.")
+        }
+        if report.skippedRawCount > 0 {
+            lines.append("\(report.skippedRawCount) RAW-Dateien gemäss Einstellung übersprungen.")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Lightbox Keyboard Navigation

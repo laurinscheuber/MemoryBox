@@ -3,6 +3,7 @@ import SwiftUI
 struct DaySectionView: View {
     let dayGroup: DayGroup
     let tripStore: TripStore
+    let applePhotos: ApplePhotosService
     let onSelectItem: (LibraryMediaItem) -> Void
 
     private let gridColumns = [
@@ -54,7 +55,7 @@ struct DaySectionView: View {
 
     private var dayHeaderCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
                 Text(dayGroup.formattedDate)
                     .font(.title2.weight(.semibold))
 
@@ -66,6 +67,36 @@ struct DaySectionView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Color(nsColor: .quaternaryLabelColor).opacity(0.18), in: Capsule())
+
+                let unsyncedDayItems = tripStore.unsyncedApplePhotosItems(from: dayGroup.items)
+                if unsyncedDayItems.isEmpty {
+                    Label("In Fotos", systemImage: "checkmark.icloud.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.12), in: Capsule())
+                        .help("Alle Medien dieses Tages wurden bereits in Apple Fotos importiert")
+                } else {
+                    Button {
+                        applePhotos.startLibraryUpload(items: dayGroup.items, tripStore: tripStore)
+                    } label: {
+                        Label("In Fotos (\(unsyncedDayItems.count))", systemImage: "icloud.and.arrow.up")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(applePhotos.isUploading)
+                    .help("Noch nicht synchronisierte Medien dieses Tages in Apple Fotos importieren")
+                }
+
+                ShareSheetButton(items: { dayGroup.items.map(\.url) }, disabled: dayGroup.items.isEmpty) {
+                    Label("Geteiltes Album", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Medien dieses Tages über macOS teilen (z. B. «Geteilte Alben»)")
             }
 
             HStack(spacing: 12) {

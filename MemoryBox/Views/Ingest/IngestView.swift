@@ -5,8 +5,10 @@ struct IngestView: View {
     @Bindable var viewModel: IngestViewModel
     let deviceMonitor: DeviceMonitorService
     let tripStore: TripStore
+    let applePhotos: ApplePhotosService
 
     @State private var gridColumnCount: Int = 4
+    @State private var showingApplePhotosPopover: Bool = false
 
     private let minTileWidth: CGFloat = 195
     private let gridSpacing: CGFloat = 14
@@ -36,6 +38,9 @@ struct IngestView: View {
 
                 if viewModel.isExecuting, let progress = viewModel.progress {
                     progressBanner(progress)
+                    Divider()
+                } else if !viewModel.recentlyImportedURLs.isEmpty {
+                    recentlyImportedShareBanner
                     Divider()
                 }
 
@@ -189,7 +194,8 @@ struct IngestView: View {
                         device: device,
                         allItems: allItems,
                         deviceMonitor: deviceMonitor,
-                        tripStore: tripStore
+                        tripStore: tripStore,
+                        applePhotos: applePhotos
                     )
                 } label: {
                     Label("Aktionen ausführen", systemImage: "play.fill")
@@ -202,13 +208,45 @@ struct IngestView: View {
                 )
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 16) {
                 Toggle(isOn: $viewModel.deleteImportedAfterVerify) {
                     Text("Importierte Dateien nach verifiziertem Kopieren auf der Kamera löschen")
                         .font(.subheadline)
                 }
                 .toggleStyle(.checkbox)
                 .disabled(viewModel.isExecuting)
+
+                Divider()
+                    .frame(height: 16)
+
+                HStack(spacing: 6) {
+                    Toggle(isOn: $viewModel.alsoImportToApplePhotos) {
+                        Text("Zusätzlich in Apple Fotos importieren")
+                            .font(.subheadline)
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(viewModel.isExecuting)
+
+                    Button {
+                        showingApplePhotosPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                            Text(applePhotosAlbumBadge)
+                        }
+                        .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
+                        ApplePhotosSettingsPopover(
+                            tripStore: tripStore,
+                            applePhotos: applePhotos,
+                            showBulkUploadAction: false
+                        )
+                    }
+                    .help("Apple-Fotos-Album & RAW-Optionen konfigurieren")
+                }
 
                 Spacer()
 
@@ -226,6 +264,51 @@ struct IngestView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .background(.bar)
+    }
+
+    private var applePhotosAlbumBadge: String {
+        if let album = tripStore.effectiveApplePhotosAlbumName, !album.isEmpty {
+            return "«\(album)» · \(tripStore.applePhotosRawMode.shortLabel)"
+        }
+        return "Mediathek · \(tripStore.applePhotosRawMode.shortLabel)"
+    }
+
+    private var recentlyImportedShareBanner: some View {
+        let shareURLs = ApplePhotosService.shareableURLs(from: viewModel.recentlyImportedURLs)
+        return HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text("\(viewModel.recentlyImportedURLs.count) Dateien erfolgreich importiert — bereit für dein Geteiltes Album:")
+                .font(.subheadline)
+            Spacer()
+
+            ShareSheetButton(items: { shareURLs }, disabled: shareURLs.isEmpty) {
+                Label("In Geteiltes Album teilen…", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                applePhotos.openApplePhotosApp()
+            } label: {
+                Label("Apple Fotos öffnen", systemImage: "photo.on.rectangle.angled")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button {
+                viewModel.dismissRecentlyImportedBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Hinweis ausblenden")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color.green.opacity(0.08))
     }
 
     // MARK: - Progress Banner
@@ -503,6 +586,13 @@ struct IngestView: View {
         var lines: [String] = []
         if report.importedCount > 0 {
             lines.append("Importiert & verifiziert: \(report.importedCount)")
+        }
+        if report.applePhotosImportedCount > 0 {
+            if let album = tripStore.effectiveApplePhotosAlbumName {
+                lines.append("In Apple Fotos (Album «\(album)»): \(report.applePhotosImportedCount)")
+            } else {
+                lines.append("In Apple Fotos (Mediathek): \(report.applePhotosImportedCount)")
+            }
         }
         if report.deletedCount > 0 {
             lines.append("Auf Gerät gelöscht: \(report.deletedCount)")

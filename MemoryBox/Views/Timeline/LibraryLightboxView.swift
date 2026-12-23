@@ -6,6 +6,7 @@ struct LibraryLightboxView: View {
     let index: Int
     let totalCount: Int
     let tripStore: TripStore
+    let applePhotos: ApplePhotosService
     let onPrevious: () -> Void
     let onNext: () -> Void
     let onClose: () -> Void
@@ -102,6 +103,34 @@ struct LibraryLightboxView: View {
             }
             .buttonStyle(.plain)
             .help("Favorit umschalten (F)")
+
+            let syncedToPhotos = tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
+            Button {
+                applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
+                        .foregroundStyle(syncedToPhotos ? .green : .white)
+                    Text(syncedToPhotos ? "In Fotos" : "In Fotos")
+                        .foregroundStyle(.white)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(syncedToPhotos || applePhotos.isUploading)
+            .help(syncedToPhotos ? "Bereits in Apple Fotos importiert" : "In Apple Fotos importieren")
+
+            ShareSheetButton(items: { [item.url] }) {
+                Image(systemName: "square.and.arrow.up")
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Teilen (z. B. «Geteilte Alben»)")
 
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([item.url])
@@ -207,6 +236,12 @@ struct LibraryLightboxView: View {
                     if let gps = item.exif.gpsSummary {
                         exifRow("GPS", gps)
                     }
+                    exifRow(
+                        "Apple Fotos",
+                        tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
+                            ? "Importiert"
+                            : "Noch nicht importiert"
+                    )
                     exifRow("Pfad", item.relativePath)
                 }
             }
