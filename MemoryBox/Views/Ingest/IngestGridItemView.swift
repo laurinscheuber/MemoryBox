@@ -1,0 +1,175 @@
+import AppKit
+import SwiftUI
+
+struct IngestGridItemView: View {
+    let item: DeviceMediaItem
+    let decision: IngestDecision
+    let historyStatus: DeviceHistoryStatus
+    let isSelected: Bool
+    let deviceMonitor: DeviceMonitorService
+    let onSelectAndPreview: () -> Void
+    let onDecisionChange: (IngestDecision) -> Void
+
+    @State private var thumbnail: NSImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Color(nsColor: .quaternaryLabelColor).opacity(0.12)
+
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .clipped()
+                } else {
+                    Image(systemName: item.mediaKind == .video ? "video" : "photo")
+                        .font(.title2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                // Dim deleted/skipped items slightly for immediate visual scannability
+                if decision == .deleteFromDevice {
+                    Color.red.opacity(0.22)
+                } else if decision == .skip {
+                    Color.black.opacity(0.18)
+                }
+            }
+            .aspectRatio(4.0 / 3.0, contentMode: .fit)
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 4) {
+                    if let badge = historyStatus.badgeText {
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                historyStatus == .new ? Color.accentColor : Color.black.opacity(0.6),
+                                in: Capsule()
+                            )
+                    }
+                    if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
+                        Text(rawBadge)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .padding(7)
+            }
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: decision.systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white, decision.tintColor)
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                    .padding(7)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if item.mediaKind == .video {
+                    HStack(spacing: 4) {
+                        Image(systemName: "video.fill")
+                            .font(.caption2)
+                        Text(item.duration.map(MediaKind.formatDuration) ?? "Video")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.68), in: Capsule())
+                    .padding(7)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSelectAndPreview()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    Text(item.filename)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(MediaKind.formatFileSize(item.fileSize))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if let date = item.captureDate {
+                    Text(DateFormatters.swissDateTime(from: date))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 4) {
+                    decisionButton(.importItem)
+                    decisionButton(.deleteFromDevice)
+                    decisionButton(.skip)
+                }
+            }
+            .padding(8)
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isSelected ? 2.5 : 1.2)
+        )
+        .shadow(
+            color: isSelected ? Color.accentColor.opacity(0.28) : Color.black.opacity(0.08),
+            radius: isSelected ? 6 : 2,
+            y: 1
+        )
+        .task(id: item.id) {
+            await loadThumbnail()
+        }
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return .accentColor
+        }
+        switch decision {
+        case .importItem:
+            return .green.opacity(0.65)
+        case .deleteFromDevice:
+            return .red.opacity(0.8)
+        case .skip:
+            return Color(nsColor: .separatorColor)
+        }
+    }
+
+    private func decisionButton(_ target: IngestDecision) -> some View {
+        let active = decision == target
+        return Button {
+            onDecisionChange(target)
+        } label: {
+            Image(systemName: target.systemImage)
+                .font(.caption)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .foregroundStyle(active ? .white : target.tintColor)
+                .background(
+                    active ? target.tintColor : target.tintColor.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("\(target.label) (\(target.shortcutHint))")
+    }
+
+    private func loadThumbnail() async {
+        if let url = item.sourceURL {
+            thumbnail = await ThumbnailService.shared.loadThumbnail(for: url, kind: item.mediaKind)
+        } else if let cameraFile = deviceMonitor.cameraFile(for: item.id) {
+            thumbnail = await ThumbnailService.shared.loadPTPThumbnail(itemID: item.id, cameraFile: cameraFile)
+        }
+    }
+}

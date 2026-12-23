@@ -1,0 +1,522 @@
+import SwiftUI
+
+struct IngestView: View {
+    let device: ConnectedDevice
+    @Bindable var viewModel: IngestViewModel
+    let deviceMonitor: DeviceMonitorService
+    let tripStore: TripStore
+
+    @State private var gridColumnCount: Int = 4
+
+    private let minTileWidth: CGFloat = 195
+    private let gridSpacing: CGFloat = 14
+
+    private var allItems: [DeviceMediaItem] {
+        deviceMonitor.items(for: device.id)
+    }
+
+    private var visibleItems: [DeviceMediaItem] {
+        viewModel.filteredItems(from: allItems, tripStore: tripStore)
+    }
+
+    private var counts: (importCount: Int, deleteCount: Int, skipNewCount: Int, newCount: Int) {
+        viewModel.counts(for: allItems, tripStore: tripStore)
+    }
+
+    private var lightboxItem: DeviceMediaItem? {
+        guard let id = viewModel.lightboxItemID else { return nil }
+        return visibleItems.first { $0.id == id }
+    }
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                headerToolbar
+                Divider()
+
+                if viewModel.isExecuting, let progress = viewModel.progress {
+                    progressBanner(progress)
+                    Divider()
+                }
+
+                filterBar
+                Divider()
+
+                gridContent
+
+                Divider()
+                shortcutLegendBar
+            }
+
+            if let currentItem = lightboxItem {
+                let currentIndex = visibleItems.firstIndex(where: { $0.id == currentItem.id }) ?? 0
+                IngestLightboxView(
+                    item: currentItem,
+                    index: currentIndex,
+                    totalCount: visibleItems.count,
+                    decision: viewModel.decision(for: currentItem, tripStore: tripStore),
+                    historyStatus: tripStore.historyStatus(for: currentItem.importKey),
+                    deviceMonitor: deviceMonitor,
+                    onDecisionChange: { newDecision in
+                        viewModel.setDecision(newDecision, for: currentItem.id)
+                    },
+                    onPrevious: {
+                        viewModel.moveSelection(by: -1, in: visibleItems)
+                    },
+                    onNext: {
+                        viewModel.moveSelection(by: 1, in: visibleItems)
+                    },
+                    onClose: {
+                        viewModel.lightboxItemID = nil
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(10)
+            }
+        }
+        .onAppear {
+            viewModel.syncDecisions(for: allItems, tripStore: tripStore)
+            viewModel.ensureValidSelection(in: visibleItems)
+        }
+        .onChange(of: allItems) { _, newItems in
+            viewModel.syncDecisions(for: newItems, tripStore: tripStore)
+            viewModel.ensureValidSelection(in: visibleItems)
+        }
+        .onChange(of: viewModel.filter) { _, _ in
+            viewModel.ensureValidSelection(in: visibleItems)
+            if let openID = viewModel.lightboxItemID, !visibleItems.contains(where: { $0.id == openID }) {
+                viewModel.lightboxItemID = nil
+            }
+        }
+        .onKeyboardCommand(enabled: !viewModel.isExecuting && viewModel.pendingDeletionBatch == nil) { command in
+            handleKeyCommand(command)
+        }
+        .alert(
+            "Dateien auf «\(viewModel.pendingDeletionBatch?.device.name ?? device.name)» löschen?",
+            isPresented: Binding(
+                get: { viewModel.pendingDeletionBatch != nil },
+                set: { if !$0 { viewModel.declinePendingDeletion() } }
+            ),
+            presenting: viewModel.pendingDeletionBatch
+        ) { batch in
+            Button("Nicht löschen", role: .cancel) {
+                viewModel.declinePendingDeletion()
+            }
+            Button("\(batch.totalDeleteCount) Dateien unwiderruflich löschen", role: .destructive) {
+                viewModel.confirmPendingDeletion(deviceMonitor: deviceMonitor)
+            }
+        } message: { batch in
+            Text(deletionConfirmationMessage(for: batch))
+        }
+        .alert(
+            "Kein Zielordner gewählt",
+            isPresented: $viewModel.needsTargetFolderAlert
+        ) {
+            Button("Abbrechen", role: .cancel) {}
+            Button("Zielordner wählen") {
+                tripStore.chooseTargetFolder()
+            }
+        } message: {
+            Text("Bitte wähle zuerst einen lokalen Zielordner (z. B. «Südafrika 2026»), in den deine Fotos und Videos importiert werden sollen.")
+        }
+        .alert(
+            reportAlertTitle(viewModel.lastReport),
+            isPresented: Binding(
+                get: { viewModel.lastReport != nil },
+                set: { if !$0 { viewModel.lastReport = nil } }
+            ),
+            presenting: viewModel.lastReport
+        ) { _ in
+            Button("OK", role: .cancel) {
+                viewModel.lastReport = nil
+            }
+        } message: { report in
+            Text(reportAlertMessage(report))
+        }
+    }
+
+    // MARK: - Header Toolbar
+
+    private var headerToolbar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: device.systemImage)
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.name)
+                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(device.transport.displayLabel)
+                        Text("·")
+                        Text("\(allItems.count) Dateien gesamt, \(counts.newCount) neu")
+                        if let folder = tripStore.targetFolderURL {
+                            Text("·")
+                            Text("Ziel: \(folder.lastPathComponent)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    statusPill(
+                        count: counts.importCount,
+                        label: "Importieren",
+                        color: .green
+                    )
+                    statusPill(
+                        count: counts.deleteCount,
+                        label: "Löschen",
+                        color: .red
+                    )
+                    if counts.skipNewCount > 0 {
+                        statusPill(
+                            count: counts.skipNewCount,
+                            label: "Überspringen",
+                            color: .secondary
+                        )
+                    }
+                }
+
+                Button {
+                    viewModel.executeActions(
+                        device: device,
+                        allItems: allItems,
+                        deviceMonitor: deviceMonitor,
+                        tripStore: tripStore
+                    )
+                } label: {
+                    Label("Aktionen ausführen", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(
+                    viewModel.isExecuting
+                        || (counts.importCount == 0 && counts.deleteCount == 0 && counts.skipNewCount == 0)
+                )
+            }
+
+            HStack(spacing: 12) {
+                Toggle(isOn: $viewModel.deleteImportedAfterVerify) {
+                    Text("Importierte Dateien nach verifiziertem Kopieren auf der Kamera löschen")
+                        .font(.subheadline)
+                }
+                .toggleStyle(.checkbox)
+                .disabled(viewModel.isExecuting)
+
+                Spacer()
+
+                if device.isCataloging {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Lese Dateiliste (\(device.catalogProgress)%)…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    // MARK: - Progress Banner
+
+    private func progressBanner(_ progress: IngestProgress) -> some View {
+        HStack(spacing: 14) {
+            ProgressView(value: progress.fractionCompleted)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 320)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(progress.phase.label) (\(progress.completedCount)/\(progress.totalCount))")
+                    .font(.subheadline.weight(.medium))
+                Text(progress.currentFilename)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("Abbrechen", role: .cancel) {
+                viewModel.cancelExecution()
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    // MARK: - Filter Bar
+
+    private var filterBar: some View {
+        HStack(spacing: 12) {
+            Picker("Filter", selection: $viewModel.filter) {
+                ForEach(IngestFilter.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 420)
+
+            Spacer()
+
+            Text("\(visibleItems.count) angezeigt")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Menu {
+                Button("Alle sichtbaren auf «Importieren» setzen") {
+                    viewModel.setDecisionForAll(.importItem, items: visibleItems)
+                }
+                Button("Alle sichtbaren auf «Überspringen» setzen") {
+                    viewModel.setDecisionForAll(.skip, items: visibleItems)
+                }
+                Divider()
+                Button("Alle sichtbaren auf «Auf Kamera löschen» setzen", role: .destructive) {
+                    viewModel.setDecisionForAll(.deleteFromDevice, items: visibleItems)
+                }
+            } label: {
+                Label("Auswahl", systemImage: "checklist")
+                    .font(.subheadline)
+            }
+            .menuStyle(.borderedButton)
+            .disabled(visibleItems.isEmpty || viewModel.isExecuting)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+    }
+
+    // MARK: - Responsive Grid
+
+    @ViewBuilder
+    private var gridContent: some View {
+        if device.isCataloging && allItems.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.large)
+                Text("Lese Fotos und Videos von «\(device.name)»…")
+                    .font(.headline)
+                Text("Je nach Anzahl Dateien dauert das einen Moment.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if visibleItems.isEmpty {
+            ContentUnavailableView {
+                Label(
+                    viewModel.filter == .onlyNew ? "Keine neuen Dateien" : "Keine passenden Dateien",
+                    systemImage: viewModel.filter == .onlyNew ? "checkmark.seal" : "photo.on.rectangle.angled"
+                )
+            } description: {
+                if viewModel.filter == .onlyNew && !allItems.isEmpty {
+                    Text("Alle \(allItems.count) Dateien auf «\(device.name)» wurden bereits importiert oder übersprungen.")
+                } else {
+                    Text("Für den gewählten Filter wurden keine Fotos oder Videos gefunden.")
+                }
+            } actions: {
+                if viewModel.filter != .all && !allItems.isEmpty {
+                    Button("Alle Dateien anzeigen") {
+                        viewModel.filter = .all
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                let horizontalPadding: CGFloat = 36
+                let availableWidth = max(minTileWidth, geo.size.width - horizontalPadding)
+                let computedColumns = max(1, Int((availableWidth + gridSpacing) / (minTileWidth + gridSpacing)))
+                let columns = Array(
+                    repeating: GridItem(.flexible(minimum: minTileWidth), spacing: gridSpacing),
+                    count: computedColumns
+                )
+
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: gridSpacing) {
+                            ForEach(visibleItems) { item in
+                                IngestGridItemView(
+                                    item: item,
+                                    decision: viewModel.decision(for: item, tripStore: tripStore),
+                                    historyStatus: tripStore.historyStatus(for: item.importKey),
+                                    isSelected: viewModel.selectedItemID == item.id,
+                                    deviceMonitor: deviceMonitor,
+                                    onSelectAndPreview: {
+                                        viewModel.selectedItemID = item.id
+                                        viewModel.lightboxItemID = item.id
+                                    },
+                                    onDecisionChange: { newDecision in
+                                        viewModel.selectedItemID = item.id
+                                        viewModel.setDecision(newDecision, for: item.id)
+                                    }
+                                )
+                                .id(item.id)
+                            }
+                        }
+                        .padding(18)
+                    }
+                    .onChange(of: viewModel.selectedItemID) { _, newSelectedID in
+                        guard let newSelectedID else { return }
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            scrollProxy.scrollTo(newSelectedID, anchor: .center)
+                        }
+                    }
+                }
+                .onAppear {
+                    gridColumnCount = computedColumns
+                }
+                .onChange(of: computedColumns) { _, newCount in
+                    gridColumnCount = newCount
+                }
+            }
+        }
+    }
+
+    // MARK: - Shortcut Legend
+
+    private var shortcutLegendBar: some View {
+        HStack(spacing: 16) {
+            shortcutBadge("← ↑ ↓ →", "Navigieren")
+            shortcutBadge("Leertaste", "Grossvorschau")
+            shortcutBadge("K", "Importieren")
+            shortcutBadge("X", "Löschen")
+            shortcutBadge("S", "Überspringen")
+            Spacer()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func shortcutBadge(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key)
+                .font(.caption2.weight(.semibold).monospaced())
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+            Text(label)
+        }
+    }
+
+    private func statusPill(count: Int, label: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text("\(count) \(label)")
+                .font(.caption.weight(.medium).monospacedDigit())
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.12), in: Capsule())
+    }
+
+    // MARK: - Keyboard Handling
+
+    private func handleKeyCommand(_ command: KeyCommand) -> Bool {
+        guard !visibleItems.isEmpty else { return false }
+        let isLightboxOpen = viewModel.lightboxItemID != nil
+
+        switch command {
+        case .leftArrow:
+            viewModel.moveSelection(by: -1, in: visibleItems)
+            return true
+        case .rightArrow:
+            viewModel.moveSelection(by: 1, in: visibleItems)
+            return true
+        case .upArrow:
+            viewModel.moveSelection(by: isLightboxOpen ? -1 : -gridColumnCount, in: visibleItems)
+            return true
+        case .downArrow:
+            viewModel.moveSelection(by: isLightboxOpen ? 1 : gridColumnCount, in: visibleItems)
+            return true
+        case .space:
+            viewModel.toggleLightbox(in: visibleItems)
+            return true
+        case .escape:
+            if isLightboxOpen {
+                viewModel.lightboxItemID = nil
+                return true
+            }
+            return false
+        case .character("k"):
+            viewModel.applyDecisionToSelection(.importItem, in: visibleItems)
+            return true
+        case .character("x"):
+            viewModel.applyDecisionToSelection(.deleteFromDevice, in: visibleItems)
+            return true
+        case .character("s"):
+            viewModel.applyDecisionToSelection(.skip, in: visibleItems)
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Alert Copy (Schweizer Hochdeutsch)
+
+    private func deletionConfirmationMessage(for batch: PendingDeletionBatch) -> String {
+        var parts: [String] = []
+        if batch.importedCount > 0 {
+            parts.append("\(batch.importedCount) Dateien wurden erfolgreich kopiert und anhand der exakten Dateigrösse verifiziert.")
+        }
+        var deleteParts: [String] = []
+        if !batch.markedForDeletion.isEmpty {
+            deleteParts.append("\(batch.markedForDeletion.count) als «Löschen» markierte Dateien")
+        }
+        if !batch.verifiedImportedForDeletion.isEmpty {
+            deleteParts.append("\(batch.verifiedImportedForDeletion.count) verifiziert importierte Dateien")
+        }
+        parts.append("Sollen \(deleteParts.joined(separator: " sowie ")) jetzt unwiderruflich von «\(batch.device.name)» gelöscht werden?")
+        return parts.joined(separator: "\n\n")
+    }
+
+    private func reportAlertTitle(_ report: IngestReport?) -> String {
+        guard let report else { return "Abgeschlossen" }
+        if report.wasCancelled {
+            return "Vorgang abgebrochen"
+        }
+        if !report.errors.isEmpty {
+            return "Mit Hinweisen abgeschlossen"
+        }
+        return "Aktionen abgeschlossen"
+    }
+
+    private func reportAlertMessage(_ report: IngestReport) -> String {
+        var lines: [String] = []
+        if report.importedCount > 0 {
+            lines.append("Importiert & verifiziert: \(report.importedCount)")
+        }
+        if report.deletedCount > 0 {
+            lines.append("Auf Gerät gelöscht: \(report.deletedCount)")
+        }
+        if report.ignoredCount > 0 {
+            lines.append("Als übersprungen gemerkt: \(report.ignoredCount)")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nFehler (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+            if report.errors.count > 5 {
+                lines.append("… und \(report.errors.count - 5) weitere.")
+            }
+        }
+        return lines.isEmpty ? "Keine Änderungen vorgenommen." : lines.joined(separator: "\n")
+    }
+}
