@@ -36,6 +36,10 @@
 	<string>MemoryBox benötigt Zugriff auf den gewählten Zielordner im Ordner «Downloads», um Fotos, Videos und Reise-Metadaten zu speichern.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 MemoryBox. Alle Rechte vorbehalten.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>MemoryBox benötigt Zugriff auf Apple Fotos, um deine ausgewählten Ferienfotos und -videos in deine Mediathek und dein Reise-Album zu importieren.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>MemoryBox benötigt Zugriff auf Apple Fotos, um bestehende Alben anzuzeigen und deine Ferienfotos und -videos direkt in dein gewähltes Album zu importieren.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemovableVolumesUsageDescription</key>

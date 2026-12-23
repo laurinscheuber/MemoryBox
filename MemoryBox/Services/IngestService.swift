@@ -24,8 +24,16 @@ enum IngestError: LocalizedError {
     }
 }
 
+struct CopiedMediaFile: Sendable {
+    let item: DeviceMediaItem
+    let destinationURL: URL
+    let relativePath: String
+    let captureDate: Date
+}
+
 struct CopyPhaseOutcome: Sendable {
     let verifiedImportedItems: [DeviceMediaItem]
+    let copiedFiles: [CopiedMediaFile]
     let ignoredItems: [DeviceMediaItem]
     let wasCancelled: Bool
     let errors: [String]
@@ -61,6 +69,7 @@ final class IngestService {
         activeProgress = nil
 
         var verifiedItems: [DeviceMediaItem] = []
+        var copiedFiles: [CopiedMediaFile] = []
         var errors: [String] = []
         var wasCancelled = false
 
@@ -89,8 +98,9 @@ final class IngestService {
             )
 
             do {
+                let copiedFile: CopiedMediaFile
                 if let sourceURL = item.sourceURL {
-                    try await copyAndVerifyVolumeItem(
+                    copiedFile = try await copyAndVerifyVolumeItem(
                         item: item,
                         sourceURL: sourceURL,
                         targetFolderURL: targetFolderURL,
@@ -106,7 +116,7 @@ final class IngestService {
                         }
                     )
                 } else if let cameraFile = deviceMonitor.cameraFile(for: item.id) {
-                    try await downloadAndVerifyPTPItem(
+                    copiedFile = try await downloadAndVerifyPTPItem(
                         item: item,
                         cameraFile: cameraFile,
                         stagingRoot: stagingRoot,
@@ -127,6 +137,7 @@ final class IngestService {
                 }
 
                 verifiedItems.append(item)
+                copiedFiles.append(copiedFile)
                 tripStore.recordImportedKeys([item.importKey])
             } catch is CancellationError {
                 wasCancelled = true
@@ -154,6 +165,7 @@ final class IngestService {
 
         return CopyPhaseOutcome(
             verifiedImportedItems: verifiedItems,
+            copiedFiles: copiedFiles,
             ignoredItems: wasCancelled ? [] : newlyIgnoredItems,
             wasCancelled: wasCancelled,
             errors: errors
@@ -196,7 +208,7 @@ final class IngestService {
         sourceURL: URL,
         targetFolderURL: URL,
         onVerifying: @escaping @MainActor () -> Void
-    ) async throws {
+    ) async throws -> CopiedMediaFile {
         let captureDate: Date
         if let existing = item.captureDate {
             captureDate = existing
@@ -209,7 +221,7 @@ final class IngestService {
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
         let expectedSize = item.fileSize
 
-        try await Task.detached(priority: .userInitiated) {
+        let finalURL: URL = try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             guard fm.fileExists(atPath: sourceURL.path) else {
                 throw IngestError.missingSource(item.filename)
@@ -231,7 +243,7 @@ final class IngestService {
                existingSize == authoritativeExpectedSize,
                existingSize > 0
             {
-                return
+                return finalURL
             }
 
             let tempDestURL = dayFolderURL.appendingPathComponent(".\(UUID().uuidString).memorybox-tmp")
@@ -269,7 +281,15 @@ final class IngestService {
                 [.creationDate: captureDate, .modificationDate: captureDate],
                 ofItemAtPath: finalURL.path
             )
+            return finalURL
         }.value
+
+        return CopiedMediaFile(
+            item: item,
+            destinationURL: finalURL,
+            relativePath: "\(dayFolderName)/\(finalURL.lastPathComponent)",
+            captureDate: captureDate
+        )
     }
 
     // MARK: - PTP Download + Exact Byte Verification
@@ -280,7 +300,7 @@ final class IngestService {
         stagingRoot: URL,
         targetFolderURL: URL,
         onVerifying: @escaping @MainActor () -> Void
-    ) async throws {
+    ) async throws -> CopiedMediaFile {
         if isCancelRequested || Task.isCancelled {
             throw IngestError.cancelled
         }
@@ -329,7 +349,7 @@ final class IngestService {
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
 
-        try await Task.detached(priority: .userInitiated) {
+        let finalURL: URL = try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             try fm.createDirectory(at: dayFolderURL, withIntermediateDirectories: true)
 
@@ -345,7 +365,7 @@ final class IngestService {
                existingSize > 0
             {
                 try? fm.removeItem(at: downloadedURL)
-                return
+                return finalURL
             }
 
             try fm.moveItem(at: downloadedURL, to: finalURL)
@@ -364,7 +384,15 @@ final class IngestService {
                 [.creationDate: captureDate, .modificationDate: captureDate],
                 ofItemAtPath: finalURL.path
             )
+            return finalURL
         }.value
+
+        return CopiedMediaFile(
+            item: item,
+            destinationURL: finalURL,
+            relativePath: "\(dayFolderName)/\(finalURL.lastPathComponent)",
+            captureDate: captureDate
+        )
     }
 
     // MARK: - Deletion Implementations

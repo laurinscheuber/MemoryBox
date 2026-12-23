@@ -17,6 +17,7 @@ final class TripStore {
 
     private var importedKeySet: Set<String> = []
     private var ignoredKeySet: Set<String> = []
+    private var applePhotosSyncedPathSet: Set<String> = []
     private var saveDebounceTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var terminateObserver: NSObjectProtocol?
@@ -160,6 +161,64 @@ final class TripStore {
     private func rebuildKeySets() {
         importedKeySet = Set(tripData.importedKeys)
         ignoredKeySet = Set(tripData.ignoredKeys)
+        applePhotosSyncedPathSet = Set(tripData.applePhotosSyncedPaths)
+    }
+
+    // MARK: - Apple Photos Sync Tracking & Preferences
+
+    /// Returns the configured Apple Photos album name, defaulting to the trip folder name when unset (`nil`).
+    /// Returns `nil` when explicitly set to empty string (Mediathek ohne Album).
+    var effectiveApplePhotosAlbumName: String? {
+        if let configured = tripData.applePhotosAlbumName {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return targetFolderURL?.lastPathComponent
+    }
+
+    var applePhotosRawMode: ApplePhotosRawMode {
+        tripData.applePhotosRawMode
+    }
+
+    func setApplePhotosAlbumName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tripData.applePhotosAlbumName != trimmed else { return }
+        tripData.applePhotosAlbumName = trimmed
+        scheduleSave()
+    }
+
+    func setApplePhotosRawMode(_ mode: ApplePhotosRawMode) {
+        guard tripData.applePhotosRawMode != mode else { return }
+        tripData.applePhotosRawMode = mode
+        scheduleSave()
+    }
+
+    func isSyncedToApplePhotos(relativePath: String) -> Bool {
+        applePhotosSyncedPathSet.contains(relativePath)
+    }
+
+    func recordApplePhotosSynced(relativePaths: [String]) {
+        var changed = false
+        for path in relativePaths {
+            if applePhotosSyncedPathSet.insert(path).inserted {
+                changed = true
+            }
+        }
+        guard changed else { return }
+        tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+        flushSaveImmediately()
+    }
+
+    func unsyncedApplePhotosItems(from items: [LibraryMediaItem]) -> [LibraryMediaItem] {
+        items.filter { item in
+            if applePhotosSyncedPathSet.contains(item.relativePath) {
+                return false
+            }
+            if tripData.applePhotosRawMode == .skipRaw && item.mediaKind == .photo && item.isRaw {
+                return false
+            }
+            return true
+        }
     }
 
     // MARK: - Duplicate History

@@ -4,19 +4,28 @@ import Observation
 @MainActor
 @Observable
 final class IngestViewModel {
+    private static let applePhotosToggleDefaultsKey = "MemoryBox.alsoImportToApplePhotos"
+
     var filter: IngestFilter = .onlyNew
     var deleteImportedAfterVerify: Bool = false
+    var alsoImportToApplePhotos: Bool = UserDefaults.standard.bool(forKey: IngestViewModel.applePhotosToggleDefaultsKey) {
+        didSet {
+            UserDefaults.standard.set(alsoImportToApplePhotos, forKey: Self.applePhotosToggleDefaultsKey)
+        }
+    }
     var selectedItemID: String?
     var lightboxItemID: String?
 
     private(set) var decisionsByItemID: [String: IngestDecision] = [:]
     private(set) var isExecuting: Bool = false
     private(set) var progress: IngestProgress?
+    private(set) var recentlyImportedURLs: [URL] = []
     var pendingDeletionBatch: PendingDeletionBatch?
     var lastReport: IngestReport?
     var needsTargetFolderAlert: Bool = false
 
     private let ingestService = IngestService()
+    private var activeApplePhotosService: ApplePhotosService?
     private var executionTask: Task<Void, Never>?
 
     /// Synchronizes default decisions whenever device items or history change.
@@ -143,7 +152,8 @@ final class IngestViewModel {
         device: ConnectedDevice,
         allItems: [DeviceMediaItem],
         deviceMonitor: DeviceMonitorService,
-        tripStore: TripStore
+        tripStore: TripStore,
+        applePhotos: ApplePhotosService
     ) {
         guard !isExecuting else { return }
 
@@ -173,16 +183,20 @@ final class IngestViewModel {
                     markedForDeletion: itemsMarkedDelete,
                     verifiedImportedForDeletion: [],
                     importedCount: 0,
+                    applePhotosImportedCount: 0,
                     ignoredCount: newlyIgnored.count,
+                    importedFileURLs: [],
                     copyErrors: []
                 )
             } else {
                 lastReport = IngestReport(
                     importedCount: 0,
                     verifiedCount: 0,
+                    applePhotosImportedCount: 0,
                     ignoredCount: newlyIgnored.count,
                     deletedCount: 0,
                     wasCancelled: false,
+                    importedFileURLs: [],
                     errors: []
                 )
             }
@@ -196,6 +210,8 @@ final class IngestViewModel {
 
         isExecuting = true
         let deleteAfterVerify = deleteImportedAfterVerify
+        let shouldUploadToApplePhotos = alsoImportToApplePhotos
+        activeApplePhotosService = applePhotos
 
         executionTask = Task { [weak self] in
             guard let self else { return }
@@ -214,6 +230,52 @@ final class IngestViewModel {
                 self.decisionsByItemID[imported.id] = .skip
             }
 
+            let importedURLs = outcome.copiedFiles.map(\.destinationURL)
+            if !importedURLs.isEmpty {
+                self.recentlyImportedURLs = importedURLs
+            }
+
+            // Optional Apple Photos import right after verified local copy
+            var applePhotosImportedCount = 0
+            var allErrors = outcome.errors
+            var wasCancelled = outcome.wasCancelled
+
+            if shouldUploadToApplePhotos && !outcome.wasCancelled && !outcome.copiedFiles.isEmpty {
+                let uploadItems = outcome.copiedFiles
+                    .filter { !tripStore.isSyncedToApplePhotos(relativePath: $0.relativePath) }
+                    .map {
+                        ApplePhotosUploadItem(
+                            url: $0.destinationURL,
+                            relativePath: $0.relativePath,
+                            mediaKind: $0.item.mediaKind,
+                            isRaw: $0.item.isRaw,
+                            captureDate: $0.captureDate
+                        )
+                    }
+
+                if !uploadItems.isEmpty {
+                    let photosOutcome = await applePhotos.importFiles(
+                        uploadItems,
+                        albumName: tripStore.effectiveApplePhotosAlbumName,
+                        rawMode: tripStore.applePhotosRawMode,
+                        tripStore: tripStore
+                    ) { photoProgress in
+                        self.progress = IngestProgress(
+                            phase: .applePhotos,
+                            currentFilename: photoProgress.currentFilename,
+                            completedCount: photoProgress.completedCount,
+                            totalCount: photoProgress.totalCount
+                        )
+                    }
+                    applePhotosImportedCount = photosOutcome.importedAssetCount
+                    allErrors.append(contentsOf: photosOutcome.errors)
+                    if photosOutcome.wasCancelled {
+                        wasCancelled = true
+                    }
+                }
+            }
+
+            self.activeApplePhotosService = nil
             self.isExecuting = false
             self.progress = nil
 
@@ -222,7 +284,7 @@ final class IngestViewModel {
             }
 
             let verifiedToDelete = deleteAfterVerify ? outcome.verifiedImportedItems : []
-            let hasDeletions = !outcome.wasCancelled && (!itemsMarkedDelete.isEmpty || !verifiedToDelete.isEmpty)
+            let hasDeletions = !wasCancelled && (!itemsMarkedDelete.isEmpty || !verifiedToDelete.isEmpty)
 
             if hasDeletions {
                 self.pendingDeletionBatch = PendingDeletionBatch(
@@ -230,17 +292,21 @@ final class IngestViewModel {
                     markedForDeletion: itemsMarkedDelete,
                     verifiedImportedForDeletion: verifiedToDelete,
                     importedCount: outcome.verifiedImportedItems.count,
+                    applePhotosImportedCount: applePhotosImportedCount,
                     ignoredCount: outcome.ignoredItems.count,
-                    copyErrors: outcome.errors
+                    importedFileURLs: importedURLs,
+                    copyErrors: allErrors
                 )
             } else {
                 self.lastReport = IngestReport(
                     importedCount: outcome.verifiedImportedItems.count,
                     verifiedCount: outcome.verifiedImportedItems.count,
+                    applePhotosImportedCount: applePhotosImportedCount,
                     ignoredCount: outcome.ignoredItems.count,
                     deletedCount: 0,
-                    wasCancelled: outcome.wasCancelled,
-                    errors: outcome.errors
+                    wasCancelled: wasCancelled,
+                    importedFileURLs: importedURLs,
+                    errors: allErrors
                 )
             }
         }
@@ -273,9 +339,11 @@ final class IngestViewModel {
             self.lastReport = IngestReport(
                 importedCount: batch.importedCount,
                 verifiedCount: batch.importedCount,
+                applePhotosImportedCount: batch.applePhotosImportedCount,
                 ignoredCount: batch.ignoredCount,
                 deletedCount: deleteOutcome.deletedItemIDs.count,
                 wasCancelled: deleteOutcome.wasCancelled,
+                importedFileURLs: batch.importedFileURLs,
                 errors: batch.copyErrors + deleteOutcome.errors
             )
         }
@@ -287,15 +355,22 @@ final class IngestViewModel {
         lastReport = IngestReport(
             importedCount: batch.importedCount,
             verifiedCount: batch.importedCount,
+            applePhotosImportedCount: batch.applePhotosImportedCount,
             ignoredCount: batch.ignoredCount,
             deletedCount: 0,
             wasCancelled: false,
+            importedFileURLs: batch.importedFileURLs,
             errors: batch.copyErrors
         )
     }
 
     func cancelExecution() {
         ingestService.cancelCurrentOperation()
+        activeApplePhotosService?.cancelCurrentUpload()
         executionTask?.cancel()
+    }
+
+    func dismissRecentlyImportedBanner() {
+        recentlyImportedURLs = []
     }
 }

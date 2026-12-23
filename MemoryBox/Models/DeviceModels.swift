@@ -167,12 +167,14 @@ struct IngestProgress: Sendable, Equatable {
     enum Phase: String, Sendable {
         case copying
         case verifying
+        case applePhotos
         case deleting
 
         var label: String {
             switch self {
             case .copying: return "Kopiere Dateien…"
             case .verifying: return "Prüfe Dateigrösse…"
+            case .applePhotos: return "In Apple Fotos importieren…"
             case .deleting: return "Lösche auf Gerät…"
             }
         }
@@ -193,9 +195,11 @@ struct IngestReport: Identifiable, Sendable {
     let id = UUID()
     let importedCount: Int
     let verifiedCount: Int
+    let applePhotosImportedCount: Int
     let ignoredCount: Int
     let deletedCount: Int
     let wasCancelled: Bool
+    let importedFileURLs: [URL]
     let errors: [String]
 }
 
@@ -205,7 +209,9 @@ struct PendingDeletionBatch: Identifiable, Sendable {
     let markedForDeletion: [DeviceMediaItem]
     let verifiedImportedForDeletion: [DeviceMediaItem]
     let importedCount: Int
+    let applePhotosImportedCount: Int
     let ignoredCount: Int
+    let importedFileURLs: [URL]
     let copyErrors: [String]
 
     var allItemsToDelete: [DeviceMediaItem] {

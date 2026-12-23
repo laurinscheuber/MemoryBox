@@ -1,24 +1,60 @@
 import Foundation
 
+enum ApplePhotosRawMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pairRawWithJpeg
+    case skipRaw
+    case importAllSeparately
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .pairRawWithJpeg:
+            return "RAW+JPEG bündeln"
+        case .skipRaw:
+            return "RAW überspringen (nur JPEG/HEIC & Videos)"
+        case .importAllSeparately:
+            return "Alle einzeln importieren"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .pairRawWithJpeg: return "RAW+JPEG bündeln"
+        case .skipRaw: return "Ohne RAW"
+        case .importAllSeparately: return "Alle einzeln"
+        }
+    }
+}
+
 struct TripData: Codable, Sendable, Equatable {
     var version: Int
     var days: [String: DayMetadata]
     var items: [String: MediaItemMetadata]
     var importedKeys: [String]
     var ignoredKeys: [String]
+    var applePhotosSyncedPaths: [String]
+    var applePhotosAlbumName: String?
+    var applePhotosRawMode: ApplePhotosRawMode
 
     init(
         version: Int = 1,
         days: [String: DayMetadata] = [:],
         items: [String: MediaItemMetadata] = [:],
         importedKeys: [String] = [],
-        ignoredKeys: [String] = []
+        ignoredKeys: [String] = [],
+        applePhotosSyncedPaths: [String] = [],
+        applePhotosAlbumName: String? = nil,
+        applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg
     ) {
         self.version = version
         self.days = days
         self.items = items
         self.importedKeys = importedKeys
         self.ignoredKeys = ignoredKeys
+        self.applePhotosSyncedPaths = applePhotosSyncedPaths
+        self.applePhotosAlbumName = applePhotosAlbumName
+        self.applePhotosRawMode = applePhotosRawMode
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -27,6 +63,9 @@ struct TripData: Codable, Sendable, Equatable {
         case items
         case importedKeys
         case ignoredKeys
+        case applePhotosSyncedPaths
+        case applePhotosAlbumName
+        case applePhotosRawMode
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +75,9 @@ struct TripData: Codable, Sendable, Equatable {
         self.items = try container.decodeIfPresent([String: MediaItemMetadata].self, forKey: .items) ?? [:]
         self.importedKeys = try container.decodeIfPresent([String].self, forKey: .importedKeys) ?? []
         self.ignoredKeys = try container.decodeIfPresent([String].self, forKey: .ignoredKeys) ?? []
+        self.applePhotosSyncedPaths = try container.decodeIfPresent([String].self, forKey: .applePhotosSyncedPaths) ?? []
+        self.applePhotosAlbumName = try container.decodeIfPresent(String.self, forKey: .applePhotosAlbumName)
+        self.applePhotosRawMode = try container.decodeIfPresent(ApplePhotosRawMode.self, forKey: .applePhotosRawMode) ?? .pairRawWithJpeg
     }
 }
 
