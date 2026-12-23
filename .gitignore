@@ -1,0 +1,12 @@
+# Xcode & XcodeGen
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.build/
+
+# macOS
+.DS_Store
+*.swp
+*~

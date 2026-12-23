@@ -1,0 +1,61 @@
+name: MemoryBox
+options:
+  bundleIdPrefix: ch.memorybox
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "15.4"
+  generateEmptyDirectories: false
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    COMBINE_HIDPI_IMAGES: YES
+    ENABLE_HARDENED_RUNTIME: NO
+    CODE_SIGN_STYLE: Automatic
+    PRODUCT_NAME: MemoryBox
+
+targets:
+  MemoryBox:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: MemoryBox
+        excludes:
+          - "Info.plist"
+          - "MemoryBox.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ch.memorybox.app
+        INFOPLIST_FILE: MemoryBox/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MemoryBox/MemoryBox.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: "-"
+          AD_HOC_CODE_SIGNING_ALLOWED: YES
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+        Debug:
+          CODE_SIGN_IDENTITY: "-"
+          AD_HOC_CODE_SIGNING_ALLOWED: YES
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+
+schemes:
+  MemoryBox:
+    build:
+      targets:
+        MemoryBox: all
+    run:
+      config: Debug
+    archive:
+      config: Release
