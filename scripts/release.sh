@@ -84,7 +84,9 @@ xcodebuild \
   -project "${PROJECT_FILE}" \
   -scheme "${SCHEME_NAME}" \
   -configuration Release \
+  -destination "generic/platform=macOS" \
   -arch arm64 \
+  ONLY_ACTIVE_ARCH=NO \
   -derivedDataPath "${DERIVED_DATA_DIR}" \
   MARKETING_VERSION="${VERSION}" \
   CODE_SIGN_STYLE=Manual \
