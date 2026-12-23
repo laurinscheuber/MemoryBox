@@ -1,0 +1,68 @@
+name: Build & Release MemoryBox
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versionsnummer ohne führendes v (z. B. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build macOS (Apple Silicon) & Release
+    runs-on: macos-15
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Version bestimmen
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION="${VERSION#v}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Baue MemoryBox v${VERSION} (Tag: v${VERSION})"
+
+      - name: Xcode-Version anzeigen
+        run: xcodebuild -version
+
+      - name: XcodeGen installieren
+        run: brew install xcodegen
+
+      - name: Release bauen und verpacken
+        run: ./scripts/release.sh "${{ steps.meta.outputs.version }}" --no-publish
+
+      - name: Build-Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: MemoryBox-v${{ steps.meta.outputs.version }}
+          path: build/MemoryBox-v${{ steps.meta.outputs.version }}.zip
+
+      - name: GitHub Release erstellen oder aktualisieren
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          ZIP_PATH="build/MemoryBox-v${VERSION}.zip"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP_PATH}" \
+              --title "MemoryBox v${VERSION}" \
+              --generate-notes
+          fi

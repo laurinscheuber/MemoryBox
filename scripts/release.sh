@@ -87,8 +87,10 @@ xcodebuild \
   -arch arm64 \
   -derivedDataPath "${DERIVED_DATA_DIR}" \
   MARKETING_VERSION="${VERSION}" \
+  CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGNING_ALLOWED=YES \
   AD_HOC_CODE_SIGNING_ALLOWED=YES \
   clean build
 

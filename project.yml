@@ -17,7 +17,7 @@ settings:
     ONLY_ACTIVE_ARCH: NO
     COMBINE_HIDPI_IMAGES: YES
     ENABLE_HARDENED_RUNTIME: NO
-    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_STYLE: Manual
     PRODUCT_NAME: MemoryBox
 
 targets:
