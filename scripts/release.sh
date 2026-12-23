@@ -85,9 +85,9 @@ xcodebuild \
   -scheme "${SCHEME_NAME}" \
   -configuration Release \
   -destination "generic/platform=macOS" \
-  -arch arm64 \
-  ONLY_ACTIVE_ARCH=NO \
   -derivedDataPath "${DERIVED_DATA_DIR}" \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=NO \
   MARKETING_VERSION="${VERSION}" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="-" \
@@ -101,6 +101,8 @@ if [[ ! -d "${APP_PATH}" ]]; then
   echo "Fehler: Gebaute App nicht gefunden unter ${APP_PATH}" >&2
   exit 1
 fi
+
+file "${APP_PATH}/Contents/MacOS/${APP_NAME}"
 
 # Ad-hoc Signatur sauber über das gesamte App-Bundle sicherstellen
 codesign --force --deep --sign - "${APP_PATH}"

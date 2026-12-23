@@ -40,7 +40,11 @@ jobs:
         run: xcodebuild -version
 
       - name: XcodeGen installieren
-        run: brew install xcodegen
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          (cd /tmp/xcodegen-dist/xcodegen && ./install.sh /usr/local)
+          xcodegen --version
 
       - name: Release bauen und verpacken
         run: ./scripts/release.sh "${{ steps.meta.outputs.version }}" --no-publish
