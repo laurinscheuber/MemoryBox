@@ -26,11 +26,17 @@ Native macOS-App (Swift & SwiftUI, macOS 14.0+, Apple Silicon) zum schnellen abe
   - Medien-Kacheln mit Video-Dauer-Badge, Kamera-Badge aus EXIF-Daten (z. B. *Nikon Z fc*, *Osmo Action 5 Pro*) und Favoriten-Stern.
   - Lightbox mit Pfeiltasten-Navigation, Favoriten-Taste (`F`), EXIF-Details und Feld für Einzelnotizen.
   - Filterleiste für Suche nach Ort/Titel/Notiz, Medientyp (*Alle / Fotos / Videos / Favoriten*) und Kamera-Modell.
-- **Apple Fotos & Geteilte Alben (`ApplePhotosService`):**
-  - Optionaler automatischer Upload in **Apple Fotos** direkt nach verifiziertem Import (Checkbox *«Zusätzlich in Apple Fotos importieren»*) sowie jederzeit pro Tag, einzeln in der Lightbox oder gebündelt für den ganzen Reiseordner.
-  - Frei wählbares Ziel-Album in Apple Fotos (Standard: Name des Reiseordners) sowie konfigurierbarer RAW-Modus (*RAW+JPEG bündeln*, *RAW überspringen* oder *Alle einzeln*).
-  - Duplikat-Schutz direkt in `trip-data.json` (`applePhotosSyncedPaths`).
-  - Natives macOS Teilen-Menü (**«Geteiltes Album»**-Button nach dem Import, pro Tag und in der Lightbox) zum direkten Posten in iCloud *Geteilte Alben* (bevorzugt automatisch JPEG/HEIC & Videos bei RAW+JPEG-Paaren).
+- **Mehrere Ferien-Ablagen (Multi-Trip):**
+  - Verwalte beliebig viele Reisen (z. B. *Südafrika 2026*, *Japan 2027*) direkt in der Sidebar unter **Reisen** – jede Ablage besitzt eine eigene `trip-data.json` mit Orten, Notizen, Favoriten, Import- & Apple-Fotos-Einstellungen.
+- **Zwei-Wege-Sync mit Apple Fotos & Geteilte Alben (`ApplePhotosService`):**
+  - **Aus Apple Fotos in Ordner synchronisieren:** Importiere automatisch oder per 1-Klick Fotos & Videos aus **Geteilten Alben**, eigenen Alben oder einem **Datumsbereich** (z. B. iPhone-Aufnahmen) inkl. Live-Erkennung (`PHPhotoLibraryChangeObserver`) und vollständigem Duplikat-/Endlosschleifen-Schutz.
+  - **In Apple Fotos hochladen:** Optionaler automatischer Upload direkt nach verifiziertem Kamera-Import sowie pro Tag, per Mehrfachauswahl oder für die ganze Reise (mit frei wählbarem Ziel-Album und RAW+JPEG-Bündelung).
+  - **1-Klick-Teilen in Geteilte Alben:** Natives macOS Teilen-Menü (`NSSharingServicePicker`) direkt nach dem Import, pro Tag, für Mehrfachauswahlen und in der Lightbox.
+- **Turbo-Culling, Reisekarte, Video-Trimmer & Backup-SSD:**
+  - **RAW+JPEG-Gruppierung** beim Aussortieren (Nikon `.NEF` + `.JPG` auf einer gemeinsamen Kachel), **Auto-Weiter**, **2-Bild-Direktvergleich** (Taste `C`) und **Zeitzonen-Korrektur** (`±h`).
+  - **Mehrfachauswahl** in der Timeline (`⌘`-Klick / *Auswählen*), interaktive **Reisekarte** (`MapKit`) inkl. automatischer GPS-Orts-Erkennung, verlustfreier **Video-Trimmer** für Action-Cam-Clips sowie verifizierte **Backup-SSD-Spiegelung**.
+- **In-App-Updates:**
+  - Sichtbarer **«Nach Updates suchen»**-Button links unten in der Sidebar sowie im Menü *MemoryBox -> Nach Updates suchen…* mit 1-Klick-Download & Neustart.
 - **Lokale Datenhaltung (`TripStore`):**
   - Alle Metadaten werden automatisch (mit Debounce) als menschenlesbare Datei `trip-data.json` direkt im gewählten Zielordner gespeichert.
 
