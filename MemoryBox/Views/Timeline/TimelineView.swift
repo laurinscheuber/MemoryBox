@@ -7,11 +7,13 @@ struct TimelineView: View {
     let themeManager: ThemeManager
     let favoritesOnlyMode: Bool
     let onOpenMap: () -> Void
+    let onOpenExport: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
 
     @State private var searchText: String = ""
     @State private var mediaFilter: LibraryMediaFilter = .all
+    @State private var minRatingFilter: Int = 0
     @State private var selectedCamera: String = ""
     @State private var sortOrder: DaySortOrder = .newestFirst
     @State private var lightboxItemID: String?
@@ -35,7 +37,8 @@ struct TimelineView: View {
             searchText: searchText,
             mediaFilter: effectiveMediaFilter,
             cameraFilter: selectedCamera.isEmpty ? nil : selectedCamera,
-            sortOrder: sortOrder
+            sortOrder: sortOrder,
+            minRating: minRatingFilter
         )
     }
 
@@ -337,26 +340,46 @@ struct TimelineView: View {
                 Spacer(minLength: 12)
 
                 VStack(alignment: .trailing, spacing: 8) {
-                    Button {
-                        themeManager.showingDesignStudio = true
-                    } label: {
-                        HStack(spacing: 7) {
-                            HStack(spacing: -3) {
-                                Circle().fill(theme.accent).frame(width: 11, height: 11)
-                                    .overlay(Circle().strokeBorder(.white, lineWidth: 1))
-                                Circle().fill(theme.secondaryAccent).frame(width: 11, height: 11)
-                                    .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                    HStack(spacing: 8) {
+                        Button {
+                            themeManager.showingDesignStudio = true
+                        } label: {
+                            HStack(spacing: 7) {
+                                HStack(spacing: -3) {
+                                    Circle().fill(theme.accent).frame(width: 11, height: 11)
+                                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                                    Circle().fill(theme.secondaryAccent).frame(width: 11, height: 11)
+                                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                                }
+                                Text("Stil & Farben")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
                             }
-                            Text("Stil & Farben")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.white.opacity(0.16), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.white.opacity(0.16), in: Capsule())
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                        .buttonStyle(.plain)
+
+                        Button {
+                            onOpenExport()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "book.closed.fill")
+                                    .font(.caption)
+                                Text("Export")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.white.opacity(0.16), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Als PDF-Reisebuch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
                     }
-                    .buttonStyle(.plain)
 
                     Button {
                         onOpenMap()
@@ -530,7 +553,15 @@ struct TimelineView: View {
                         Text(model).tag(model)
                     }
                 }
-                .frame(maxWidth: 210)
+                .frame(maxWidth: 195)
+
+                Picker("Bewertung", selection: $minRatingFilter) {
+                    Text("Alle Sterne").tag(0)
+                    Text("★ 3+").tag(3)
+                    Text("★ 4+").tag(4)
+                    Text("★ 5").tag(5)
+                }
+                .frame(maxWidth: 120)
 
                 Spacer()
 
@@ -577,10 +608,11 @@ struct TimelineView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 440)
-                        if !searchText.isEmpty || !selectedCamera.isEmpty || (!favoritesOnlyMode && mediaFilter != .all) {
+                        if !searchText.isEmpty || !selectedCamera.isEmpty || minRatingFilter > 0 || (!favoritesOnlyMode && mediaFilter != .all) {
                             Button("Filter zurücksetzen") {
                                 searchText = ""
                                 selectedCamera = ""
+                                minRatingFilter = 0
                                 mediaFilter = .all
                             }
                             .buttonStyle(.borderedProminent)
