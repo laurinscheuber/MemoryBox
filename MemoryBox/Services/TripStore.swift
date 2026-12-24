@@ -159,6 +159,7 @@ final class TripStore {
     var mapBadgeCount: Int {
         let stopCount = mapDayStops.count
         if stopCount > 0 { return stopCount }
+        if !gpxTracks.isEmpty { return gpxTracks.count }
         return geotaggedItems.count
     }
 
@@ -777,6 +778,43 @@ final class TripStore {
         tripData.items[relativePath] ?? MediaItemMetadata()
     }
 
+    var gpxTracks: [GPXTrackRecord] {
+        tripData.gpxTracks
+    }
+
+    func addGPXTrack(_ track: GPXTrackRecord) {
+        tripData.gpxTracks.removeAll { $0.sourceFilename == track.sourceFilename && $0.name == track.name }
+        tripData.gpxTracks.append(track)
+        flushSaveImmediately()
+    }
+
+    func removeGPXTrack(id: UUID) {
+        tripData.gpxTracks.removeAll { $0.id == id }
+        flushSaveImmediately()
+    }
+
+    func rating(for relativePath: String) -> Int {
+        tripData.items[relativePath]?.rating ?? 0
+    }
+
+    func setRating(_ rating: Int, for relativePath: String) {
+        let clamped = min(5, max(0, rating))
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        guard meta.rating != clamped else { return }
+        meta.rating = clamped
+        storeItemMetadata(meta, for: relativePath)
+    }
+
+    func editState(for relativePath: String) -> PhotoEditState {
+        tripData.items[relativePath]?.editState ?? PhotoEditState()
+    }
+
+    func updateEditState(_ state: PhotoEditState, for relativePath: String) {
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        meta.editState = state.isIdentity ? nil : state
+        storeItemMetadata(meta, for: relativePath)
+    }
+
     func isFavorite(relativePath: String) -> Bool {
         tripData.items[relativePath]?.isFavorite ?? false
     }
@@ -1042,7 +1080,8 @@ final class TripStore {
         searchText: String,
         mediaFilter: LibraryMediaFilter,
         cameraFilter: String?,
-        sortOrder: DaySortOrder
+        sortOrder: DaySortOrder,
+        minRating: Int = 0
     ) -> [DayGroup] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -1068,6 +1107,10 @@ final class TripStore {
                     guard item.mediaKind == .video else { return false }
                 case .favorites:
                     guard isFavorite(relativePath: item.relativePath) else { return false }
+                }
+
+                if minRating > 0 {
+                    guard rating(for: item.relativePath) >= minRating else { return false }
                 }
 
                 if let cameraFilter, !cameraFilter.isEmpty {

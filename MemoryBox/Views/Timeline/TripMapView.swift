@@ -1,6 +1,7 @@
 import AppKit
 import MapKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum TripMapStyleChoice: String, CaseIterable, Identifiable {
     case standard
@@ -50,6 +51,7 @@ struct TripMapView: View {
     @State private var isSearchingPlaces: Bool = false
     @State private var isAutoGeocoding: Bool = false
     @State private var statusBannerText: String?
+    @State private var exifWriter = ExifLocationWriter()
 
     private var dayStops: [TripMapDayStop] {
         tripStore.mapDayStops
@@ -112,6 +114,25 @@ struct TripMapView: View {
             }
         }
         .background(theme.canvasBackground)
+        .alert(
+            "EXIF-GPS aktualisiert",
+            isPresented: Binding(
+                get: { exifWriter.lastReport != nil },
+                set: { if !$0 { exifWriter.lastReport = nil } }
+            ),
+            presenting: exifWriter.lastReport
+        ) { _ in
+            Button("OK", role: .cancel) {
+                exifWriter.lastReport = nil
+            }
+        } message: { report in
+            Text(
+                "Verortete Medien: \(report.updatedItemsCount)\n"
+                    + "Verlustfrei in Foto-EXIF geschrieben: \(report.exifWrittenCount)\n"
+                    + "Zusätzlich in trip-data.json (RAW/Video): \(report.metadataOnlyCount)"
+                    + (report.errors.isEmpty ? "" : "\n\nHinweise:\n\(report.errors.prefix(3).joined(separator: "\n"))")
+            )
+        }
         .task(id: tripStore.targetFolderURL) {
             selectedStopDayKey = nil
             selectedPhotoItem = nil
@@ -175,6 +196,20 @@ struct TripMapView: View {
                                 theme.accent,
                                 style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round, dash: [7, 5])
                             )
+                    }
+
+                    // Imported high-precision GPX hiking / driving tracks
+                    ForEach(tripStore.gpxTracks) { track in
+                        let trackCoords = track.points.map {
+                            CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+                        }
+                        if trackCoords.count >= 2 {
+                            MapPolyline(coordinates: trackCoords)
+                                .stroke(
+                                    theme.secondaryAccent,
+                                    style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round)
+                                )
+                        }
                     }
 
                     // Individual EXIF / Apple Photos GPS pins (when enabled or when no day stops exist)
@@ -242,6 +277,20 @@ struct TripMapView: View {
                     pinDropModeBanner(for: dropKey)
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
+                } else if exifWriter.isRunning, let prog = exifWriter.progress {
+                    HStack(spacing: 10) {
+                        ProgressView(value: prog.fractionCompleted)
+                            .frame(width: 150)
+                        Text("Schreibe EXIF-GPS (\(prog.completedCount)/\(prog.totalCount)): \(prog.currentFilename)")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(theme.cardBackground.opacity(0.95), in: Capsule())
+                    .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                    .padding(.top, 10)
                 } else if let statusBannerText {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
@@ -346,6 +395,24 @@ struct TripMapView: View {
             .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
 
             Spacer()
+
+            Button {
+                importGPXTrackFromDisk()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                        .foregroundStyle(theme.secondaryAccent)
+                    Text("GPX laden")
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(theme.cardBackground.opacity(0.94), in: Capsule())
+                .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            }
+            .buttonStyle(.plain)
+            .help("GPX-Track (Komoot, Strava, Apple Watch) importieren & Fotos anhand des Zeitstempels verorten")
 
             if !geotaggedItems.isEmpty {
                 Button {
@@ -484,6 +551,10 @@ struct TripMapView: View {
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
+                        if !tripStore.gpxTracks.isEmpty {
+                            gpxTracksSection
+                        }
+
                         ForEach(Array(allDays.enumerated()), id: \.element.id) { index, day in
                             drawerDayRow(day: day, dayNumber: index + 1)
                         }
@@ -726,6 +797,16 @@ struct TripMapView: View {
                 Spacer(minLength: 12)
 
                 Button {
+                    writeDayPinToExif(for: stop)
+                } label: {
+                    Label("In Foto-EXIF", systemImage: "location.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(stop.items.isEmpty || exifWriter.isRunning)
+                .help("Schreibt diese Ortskoordinaten verlustfrei in die EXIF-Daten aller Fotos dieses Tages (damit sie auch in Apple Fotos erscheinen)")
+
+                Button {
                     assigningDayKey = stop.dayKey
                     placeQuery = stop.locationName
                     showStopsDrawer = true
@@ -869,6 +950,127 @@ struct TripMapView: View {
         .shadow(color: .black.opacity(0.20), radius: 12, y: 4)
     }
 
+    // MARK: - GPX Tracks Drawer Section & Actions
+
+    private var gpxTracksSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("GPX-Tracks (\(tripStore.gpxTracks.count))", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(theme.secondaryAccent)
+                Spacer()
+                Button("Fotos matchen") {
+                    matchAllPhotosToGPXTracks(writeExif: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(exifWriter.isRunning || tripStore.libraryItems.isEmpty)
+                .help("Ordnet Nikon-/DJI-Fotos per Zeitstempel den GPX-Tracks zu & schreibt GPS verlustfrei in EXIF")
+            }
+
+            ForEach(tripStore.gpxTracks) { track in
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(theme.secondaryAccent)
+                        .frame(width: 4, height: 24)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(track.name)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(track.distanceKilometersText)
+                            if let ele = track.elevationGainText {
+                                Text("·")
+                                Text(ele)
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        if let first = track.points.first {
+                            focusOnCoordinate(lat: first.latitude, lon: first.longitude, spanDelta: 0.14)
+                        }
+                    } label: {
+                        Image(systemName: "scope")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Zum GPX-Track springen")
+
+                    Button(role: .destructive) {
+                        tripStore.removeGPXTrack(id: track.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("GPX-Track entfernen")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            Divider().overlay(theme.border)
+        }
+    }
+
+    private func importGPXTrackFromDisk() {
+        let panel = NSOpenPanel()
+        panel.title = "GPX-Track importieren"
+        panel.message = "Wähle eine oder mehrere .gpx-Dateien (Komoot, Strava, Apple Watch, Garmin), um die Route anzuzeigen und deine Fotos zu verorten."
+        panel.prompt = "GPX importieren"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        if let gpxType = UTType(filenameExtension: "gpx") {
+            panel.allowedContentTypes = [gpxType, .xml]
+        }
+
+        guard panel.runModal() == .OK else { return }
+        var importedTracks = 0
+        for url in panel.urls {
+            if let track = try? GPXService.parseGPX(at: url) {
+                tripStore.addGPXTrack(track)
+                importedTracks += 1
+            }
+        }
+        if importedTracks > 0 {
+            matchAllPhotosToGPXTracks(writeExif: true)
+            fitAllStops(animated: true)
+        }
+    }
+
+    private func matchAllPhotosToGPXTracks(writeExif: Bool) {
+        let tracks = tripStore.gpxTracks
+        guard !tracks.isEmpty else { return }
+
+        var assignments: [(item: LibraryMediaItem, latitude: Double, longitude: Double, elevation: Double?)] = []
+        for item in tripStore.libraryItems {
+            if let match = GPXService.matchCoordinate(for: item.captureDate, in: tracks) {
+                assignments.append((item, match.latitude, match.longitude, match.elevation))
+            }
+        }
+
+        if assignments.isEmpty {
+            statusBannerText = "GPX-Track geladen — keine Fotos mit passendem Zeitstempel (±15 Min.) gefunden."
+            return
+        }
+
+        statusBannerText = "\(assignments.count) Fotos wurden zeitlich dem GPX-Track zugeordnet!"
+        exifWriter.writeCoordinates(assignments: assignments, writeToExifFiles: writeExif, tripStore: tripStore)
+    }
+
+    private func writeDayPinToExif(for stop: TripMapDayStop) {
+        let assignments = stop.items.map { item in
+            (item: item, latitude: stop.latitude, longitude: stop.longitude, elevation: Optional<Double>.none)
+        }
+        exifWriter.writeCoordinates(assignments: assignments, writeToExifFiles: true, tripStore: tripStore)
+    }
+
     // MARK: - Actions & Camera Helpers
 
     private func runAutoGeocodeAndFit() async {
@@ -943,6 +1145,9 @@ struct TripMapView: View {
 
     private func fitAllStops(animated: Bool) {
         var coords = routeCoordinates
+        for track in tripStore.gpxTracks {
+            coords.append(contentsOf: track.points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) })
+        }
         if coords.isEmpty {
             coords = geotaggedItems.compactMap { item in
                 guard let lat = item.exif.latitude, let lon = item.exif.longitude else { return nil }

@@ -151,6 +151,132 @@ enum ApplePhotosRawMode: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum FilmLookPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case warmFilm
+    case vividTravel
+    case cinemaTeal
+    case classicBW
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "Original"
+        case .warmFilm: return "Warm Film"
+        case .vividTravel: return "Vivid Travel"
+        case .cinemaTeal: return "Kino"
+        case .classicBW: return "Schwarz-Weiss"
+        }
+    }
+}
+
+struct PhotoEditState: Codable, Sendable, Equatable, Hashable {
+    var rotationSteps: Int
+    var straightenDegrees: Double
+    var autoEnhanced: Bool
+    var exposureEV: Double
+    var warmthShift: Double
+    var filmLook: FilmLookPreset
+
+    init(
+        rotationSteps: Int = 0,
+        straightenDegrees: Double = 0,
+        autoEnhanced: Bool = false,
+        exposureEV: Double = 0,
+        warmthShift: Double = 0,
+        filmLook: FilmLookPreset = .none
+    ) {
+        self.rotationSteps = ((rotationSteps % 4) + 4) % 4
+        self.straightenDegrees = straightenDegrees
+        self.autoEnhanced = autoEnhanced
+        self.exposureEV = exposureEV
+        self.warmthShift = warmthShift
+        self.filmLook = filmLook
+    }
+
+    var isIdentity: Bool {
+        (rotationSteps % 4) == 0
+            && abs(straightenDegrees) < 0.05
+            && !autoEnhanced
+            && abs(exposureEV) < 0.02
+            && abs(warmthShift) < 0.02
+            && filmLook == .none
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rotationSteps
+        case straightenDegrees
+        case autoEnhanced
+        case exposureEV
+        case warmthShift
+        case filmLook
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.rotationSteps = ((try container.decodeIfPresent(Int.self, forKey: .rotationSteps) ?? 0) % 4 + 4) % 4
+        self.straightenDegrees = try container.decodeIfPresent(Double.self, forKey: .straightenDegrees) ?? 0
+        self.autoEnhanced = try container.decodeIfPresent(Bool.self, forKey: .autoEnhanced) ?? false
+        self.exposureEV = try container.decodeIfPresent(Double.self, forKey: .exposureEV) ?? 0
+        self.warmthShift = try container.decodeIfPresent(Double.self, forKey: .warmthShift) ?? 0
+        self.filmLook = try container.decodeIfPresent(FilmLookPreset.self, forKey: .filmLook) ?? .none
+    }
+}
+
+struct GPXTrackPoint: Codable, Hashable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let elevation: Double?
+    let timestamp: Date?
+}
+
+struct GPXTrackRecord: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    var name: String
+    var sourceFilename: String
+    var importedAt: Date
+    var distanceMeters: Double
+    var elevationGainMeters: Double
+    var startDate: Date?
+    var endDate: Date?
+    var points: [GPXTrackPoint]
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        sourceFilename: String,
+        importedAt: Date = Date(),
+        distanceMeters: Double,
+        elevationGainMeters: Double,
+        startDate: Date? = nil,
+        endDate: Date? = nil,
+        points: [GPXTrackPoint]
+    ) {
+        self.id = id
+        self.name = name
+        self.sourceFilename = sourceFilename
+        self.importedAt = importedAt
+        self.distanceMeters = distanceMeters
+        self.elevationGainMeters = elevationGainMeters
+        self.startDate = startDate
+        self.endDate = endDate
+        self.points = points
+    }
+
+    var distanceKilometersText: String {
+        if distanceMeters >= 1000 {
+            return String(format: "%.1f km", distanceMeters / 1000.0)
+        }
+        return "\(Int(distanceMeters.rounded())) m"
+    }
+
+    var elevationGainText: String? {
+        guard elevationGainMeters >= 10 else { return nil }
+        return "+\(Int(elevationGainMeters.rounded())) hm"
+    }
+}
+
 struct TripData: Codable, Sendable, Equatable {
     var version: Int
     var days: [String: DayMetadata]
@@ -166,6 +292,7 @@ struct TripData: Codable, Sendable, Equatable {
     var backupFolderPath: String?
     var coverImageRelativePath: String?
     var coverCustomImagePath: String?
+    var gpxTracks: [GPXTrackRecord]
 
     init(
         version: Int = 1,
@@ -181,7 +308,8 @@ struct TripData: Codable, Sendable, Equatable {
         applePhotosPullConfig: ApplePhotosPullConfig = ApplePhotosPullConfig(),
         backupFolderPath: String? = nil,
         coverImageRelativePath: String? = nil,
-        coverCustomImagePath: String? = nil
+        coverCustomImagePath: String? = nil,
+        gpxTracks: [GPXTrackRecord] = []
     ) {
         self.version = version
         self.days = days
@@ -197,6 +325,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.backupFolderPath = backupFolderPath
         self.coverImageRelativePath = coverImageRelativePath
         self.coverCustomImagePath = coverCustomImagePath
+        self.gpxTracks = gpxTracks
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -214,6 +343,7 @@ struct TripData: Codable, Sendable, Equatable {
         case backupFolderPath
         case coverImageRelativePath
         case coverCustomImagePath
+        case gpxTracks
     }
 
     init(from decoder: Decoder) throws {
@@ -232,6 +362,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.backupFolderPath = try container.decodeIfPresent(String.self, forKey: .backupFolderPath)
         self.coverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .coverImageRelativePath)
         self.coverCustomImagePath = try container.decodeIfPresent(String.self, forKey: .coverCustomImagePath)
+        self.gpxTracks = try container.decodeIfPresent([GPXTrackRecord].self, forKey: .gpxTracks) ?? []
     }
 }
 
@@ -288,23 +419,29 @@ struct DayMetadata: Codable, Sendable, Equatable {
 
 struct MediaItemMetadata: Codable, Sendable, Equatable {
     var isFavorite: Bool
+    var rating: Int
     var note: String
     var customCaptureDate: Date?
     var customLatitude: Double?
     var customLongitude: Double?
+    var editState: PhotoEditState?
 
     init(
         isFavorite: Bool = false,
+        rating: Int = 0,
         note: String = "",
         customCaptureDate: Date? = nil,
         customLatitude: Double? = nil,
-        customLongitude: Double? = nil
+        customLongitude: Double? = nil,
+        editState: PhotoEditState? = nil
     ) {
         self.isFavorite = isFavorite
+        self.rating = min(5, max(0, rating))
         self.note = note
         self.customCaptureDate = customCaptureDate
         self.customLatitude = customLatitude
         self.customLongitude = customLongitude
+        self.editState = editState
     }
 
     var hasCustomCoordinates: Bool {
@@ -312,28 +449,39 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         return abs(customLatitude) > 0.0001 || abs(customLongitude) > 0.0001
     }
 
+    var hasActiveEdit: Bool {
+        guard let editState else { return false }
+        return !editState.isIdentity
+    }
+
     var isEmpty: Bool {
         !isFavorite
+            && rating == 0
             && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && customCaptureDate == nil
             && !hasCustomCoordinates
+            && !hasActiveEdit
     }
 
     private enum CodingKeys: String, CodingKey {
         case isFavorite
+        case rating
         case note
         case customCaptureDate
         case customLatitude
         case customLongitude
+        case editState
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.rating = min(5, max(0, try container.decodeIfPresent(Int.self, forKey: .rating) ?? 0))
         self.note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
         self.customCaptureDate = try container.decodeIfPresent(Date.self, forKey: .customCaptureDate)
         self.customLatitude = try container.decodeIfPresent(Double.self, forKey: .customLatitude)
         self.customLongitude = try container.decodeIfPresent(Double.self, forKey: .customLongitude)
+        self.editState = try container.decodeIfPresent(PhotoEditState.self, forKey: .editState)
     }
 }
 

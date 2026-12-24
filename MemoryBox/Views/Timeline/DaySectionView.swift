@@ -20,6 +20,7 @@ struct DaySectionView: View {
     @State private var placeSearchText: String = ""
     @State private var placeSearchResults: [PlaceSearchResult] = []
     @State private var isSearchingPlaces: Bool = false
+    @State private var dayExifWriter = ExifLocationWriter()
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 192, maximum: 255), spacing: 14)
@@ -65,15 +66,21 @@ struct DaySectionView: View {
 
             LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : 14) {
                 ForEach(dayGroup.items) { item in
+                    let itemMeta = tripStore.itemMetadata(for: item.relativePath)
                     LibraryGridItemView(
                         item: item,
-                        isFavorite: tripStore.isFavorite(relativePath: item.relativePath),
-                        hasNote: !tripStore.itemMetadata(for: item.relativePath).note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        isFavorite: itemMeta.isFavorite,
+                        rating: itemMeta.rating,
+                        hasNote: !itemMeta.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        hasQuickEdit: itemMeta.hasActiveEdit,
                         isTripCover: tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL,
                         isSelectionMode: isSelectionMode,
                         isSelected: selectedIDs.contains(item.id),
                         onToggleFavorite: {
                             tripStore.toggleFavorite(for: item.relativePath)
+                        },
+                        onSetRating: { newRating in
+                            tripStore.setRating(newRating, for: item.relativePath)
                         },
                         onToggleSelection: {
                             onToggleSelection(item)
@@ -353,6 +360,33 @@ struct DaySectionView: View {
                 Text("Gib einen Ortsnamen ein und klicke auf «Suchen» — der Tag erscheint dann sofort als Etappe auf deiner Reisekarte.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            let meta = tripStore.dayMetadata(for: dayGroup.dayKey)
+            if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude, !dayGroup.items.isEmpty {
+                Divider().overlay(theme.border)
+                Button {
+                    let assignments = dayGroup.items.map { item in
+                        (item: item, latitude: lat, longitude: lon, elevation: Optional<Double>.none)
+                    }
+                    dayExifWriter.writeCoordinates(assignments: assignments, writeToExifFiles: true, tripStore: tripStore)
+                } label: {
+                    if dayExifWriter.isRunning {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Tagesort in Foto-EXIF schreiben (\(dayGroup.items.count))", systemImage: "location.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(dayExifWriter.isRunning)
+
+                if let report = dayExifWriter.lastReport {
+                    Text("\(report.exifWrittenCount) EXIF-Dateien & \(report.updatedItemsCount) Einträge verortet.")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
             }
         }
         .padding(14)
