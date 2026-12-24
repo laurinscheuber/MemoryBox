@@ -20,6 +20,7 @@ struct TimelineView: View {
     @State private var showingApplePhotosPopover: Bool = false
     @State private var isSelectionMode: Bool = false
     @State private var selectedItemIDs: Set<String> = []
+    @State private var lastSelectedAnchorID: String?
     @State private var dateCorrectionService = DateCorrectionService()
     @State private var bulkDateRequest: BulkDateEditRequest?
     @State private var heroCoverImage: NSImage?
@@ -116,10 +117,20 @@ struct TimelineView: View {
             selectedCamera = ""
             lightboxItemID = nil
             selectedItemIDs = []
+            lastSelectedAnchorID = nil
             isSelectionMode = false
         }
-        .onKeyboardCommand(enabled: lightboxItemID != nil) { command in
-            handleLightboxKeyCommand(command)
+        .onKeyboardCommand(enabled: lightboxItemID != nil || !selectedItemIDs.isEmpty || isSelectionMode) { command in
+            if lightboxItemID != nil {
+                return handleLightboxKeyCommand(command)
+            }
+            if command == .escape && (isSelectionMode || !selectedItemIDs.isEmpty) {
+                selectedItemIDs.removeAll()
+                lastSelectedAnchorID = nil
+                isSelectionMode = false
+                return true
+            }
+            return false
         }
         .alert(
             applePhotosReportTitle(applePhotos.lastUploadReport),
@@ -225,106 +236,106 @@ struct TimelineView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Bespoke Trip Cover Hero Banner
+    // MARK: - Bespoke Crisp Retina Trip Cover Hero Banner
 
     private var tripHeroBanner: some View {
         let totalPhotos = tripStore.libraryItems.filter { $0.mediaKind == .photo }.count
         let totalVideos = tripStore.libraryItems.filter { $0.mediaKind == .video }.count
         let totalDays = tripStore.chronologicalDayGroups.count
         let mappedStops = tripStore.mapDayStops.count
+        let cornerRadius = theme.style.cardCornerRadius + 2
 
-        return ZStack(alignment: .bottomLeading) {
-            // Atmospheric blurred cover background
-            ZStack {
-                theme.heroGradient
+        return VStack(alignment: .leading, spacing: 0) {
+            // Top bar inside Hero: Style badge + Dates on left, Quick Actions on right
+            HStack(alignment: .center, spacing: 8) {
+                Text(favoritesOnlyMode ? "HIGHLIGHTS" : theme.style.displayName.uppercased())
+                    .font(.system(size: 10, weight: .bold, design: theme.style.metaDesign))
+                    .tracking(1.1)
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(theme.accent, in: Capsule())
 
-                if let heroCoverImage {
-                    Image(nsImage: heroCoverImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .blur(radius: 26)
-                        .scaleEffect(1.18)
-                        .opacity(0.55)
+                if let rangeText = tripStore.tripDateRangeText {
+                    Text(rangeText)
+                        .font(theme.metaFont(size: 11))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.42), in: Capsule())
                 }
 
-                LinearGradient(
-                    colors: [
-                        theme.deepTone.opacity(0.84),
-                        theme.deepTone.opacity(0.62),
-                        Color.black.opacity(0.56),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            }
-            .clipped()
+                Spacer(minLength: 12)
 
-            HStack(alignment: .center, spacing: 20) {
-                // Framed Trip Profile Picture (clickable to change)
                 Button {
                     themeManager.showingDesignStudio = true
                 } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        ZStack {
-                            theme.heroGradient
-                            if let heroCoverImage {
-                                Image(nsImage: heroCoverImage)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                                    .frame(width: 118, height: 118)
-                                    .clipped()
-                            } else {
-                                Image(systemName: "photo.artframe")
-                                    .font(.system(size: 34))
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
+                    HStack(spacing: 6) {
+                        HStack(spacing: -3) {
+                            Circle().fill(theme.accent).frame(width: 10, height: 10)
+                                .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                            Circle().fill(theme.secondaryAccent).frame(width: 10, height: 10)
+                                .overlay(Circle().strokeBorder(.white, lineWidth: 1))
                         }
-                        .frame(width: 118, height: 118)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.style.usesPolaroidFrame ? 5 : 14, style: .continuous))
-                        .padding(theme.style.usesPolaroidFrame ? 6 : 0)
-                        .padding(.bottom, theme.style.usesPolaroidFrame ? 10 : 0)
-                        .background(
-                            theme.style.usesPolaroidFrame ? theme.polaroidPaper : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.style.usesPolaroidFrame ? 6 : 14, style: .continuous)
-                                .strokeBorder(.white.opacity(0.42), lineWidth: 1.5)
-                        )
-                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-
-                        Image(systemName: "pencil.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.white, theme.accent)
-                            .offset(x: 4, y: 4)
+                        Text("Stil & Titelbild")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
                     }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .help("Reise-Titelbild & Farbpalette im Design-Studio anpassen")
+                .help("Reise-Titelbild, Stil & Farbpalette anpassen (⌘,)")
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(favoritesOnlyMode ? "HIGHLIGHTS" : theme.style.displayName.uppercased())
-                            .font(.system(size: 10, weight: .bold, design: theme.style.metaDesign))
-                            .tracking(1.1)
-                            .foregroundStyle(theme.onAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3)
-                            .background(theme.accent, in: Capsule())
-
-                        if let rangeText = tripStore.tripDateRangeText {
-                            Text(rangeText)
-                                .font(theme.metaFont(size: 11))
-                                .foregroundStyle(.white.opacity(0.82))
-                        }
+                Button {
+                    onOpenExport()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "book.closed.fill")
+                            .font(.caption)
+                        Text("Export")
+                            .font(.caption.weight(.semibold))
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Als PDF-Reisebuch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
 
+                Button {
+                    onOpenMap()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "map.fill")
+                            .font(.caption)
+                        Text("Reisekarte")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(theme.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer(minLength: 24)
+
+            // Bottom title & live trip stats cleanly anchored over subtle readability scrim
+            HStack(alignment: .bottom, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(favoritesOnlyMode ? "Favoriten · \(tripStore.targetFolderName)" : tripStore.targetFolderName)
-                        .font(theme.heroTitleFont(size: 30))
+                        .font(theme.heroTitleFont(size: 32))
                         .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                         .lineLimit(1)
 
-                    HStack(spacing: 14) {
+                    HStack(spacing: 8) {
                         heroStatPill(icon: "calendar", text: "\(totalDays) \(totalDays == 1 ? "Tag" : "Tage")")
                         heroStatPill(icon: "photo", text: "\(totalPhotos) Fotos")
                         if totalVideos > 0 {
@@ -337,75 +348,42 @@ struct TimelineView: View {
                     }
                 }
 
-                Spacer(minLength: 12)
-
-                VStack(alignment: .trailing, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button {
-                            themeManager.showingDesignStudio = true
-                        } label: {
-                            HStack(spacing: 7) {
-                                HStack(spacing: -3) {
-                                    Circle().fill(theme.accent).frame(width: 11, height: 11)
-                                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
-                                    Circle().fill(theme.secondaryAccent).frame(width: 11, height: 11)
-                                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
-                                }
-                                Text("Stil & Farben")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(.white.opacity(0.16), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            onOpenExport()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "book.closed.fill")
-                                    .font(.caption)
-                                Text("Export")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(.white.opacity(0.16), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Als PDF-Reisebuch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
-                    }
-
-                    Button {
-                        onOpenMap()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "map.fill")
-                                .font(.caption)
-                            Text("Reisekarte öffnen")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(theme.onAccent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(theme.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+                Spacer()
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 20)
         }
-        .frame(minHeight: 158)
-        .clipShape(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius + 2, style: .continuous))
+        .padding(.horizontal, 22)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity)
+        .frame(height: 232)
+        .background {
+            ZStack {
+                theme.heroGradient
+
+                if let heroCoverImage {
+                    Image(nsImage: heroCoverImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                // Clean, subtle top & bottom scrims ONLY — zero blur, keeps the cover photo razor-sharp!
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.32), location: 0.0),
+                        .init(color: .black.opacity(0.06), location: 0.34),
+                        .init(color: .black.opacity(0.16), location: 0.58),
+                        .init(color: .black.opacity(0.76), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: theme.style.cardCornerRadius + 2, style: .continuous)
-                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
         )
         .shadow(color: .black.opacity(theme.isDark ? 0.36 : 0.14), radius: 14, y: 5)
     }
@@ -414,14 +392,15 @@ struct TimelineView: View {
         HStack(spacing: 5) {
             Image(systemName: icon)
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(.white.opacity(0.88))
             Text(text)
                 .font(theme.metaFont(size: 11))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(.white)
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(.white.opacity(0.12), in: Capsule())
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
     }
 
     // MARK: - Filter Toolbar
@@ -467,34 +446,35 @@ struct TimelineView: View {
                 Spacer()
 
                 Button {
-                    let scopeItems = selectedLibraryItems.isEmpty ? flattenedVisibleItems : selectedLibraryItems
-                    let title = selectedLibraryItems.isEmpty
-                        ? (selectedCamera.isEmpty ? "Gefilterte Medien" : "Kamera: \(selectedCamera)")
-                        : "Ausgewählte Medien"
-                    bulkDateRequest = BulkDateEditRequest(
-                        title: title,
-                        items: scopeItems,
-                        allowCameraScopeFilter: selectedLibraryItems.isEmpty
-                    )
+                    openBulkDateCorrectionForCurrentScope()
                 } label: {
-                    Label("Datum korrigieren", systemImage: "clock.arrow.2.circlepath")
+                    if !selectedLibraryItems.isEmpty {
+                        Label("Datum korrigieren (\(selectedLibraryItems.count))", systemImage: "clock.arrow.2.circlepath")
+                    } else {
+                        Label("Datum korrigieren", systemImage: "clock.arrow.2.circlepath")
+                    }
                 }
                 .buttonStyle(.bordered)
+                .tint(!selectedLibraryItems.isEmpty ? theme.accent : nil)
                 .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
-                .help("Datum & Uhrzeit für mehrere Fotos/Videos (z. B. nach Kamera oder Tag) korrigieren")
+                .help("Datum & Uhrzeit für ausgewählte Fotos/Videos (oder alle sichtbaren) korrigieren")
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         isSelectionMode.toggle()
                         if !isSelectionMode {
                             selectedItemIDs.removeAll()
+                            lastSelectedAnchorID = nil
                         }
                     }
                 } label: {
-                    Label(isSelectionMode ? "Fertig" : "Auswählen", systemImage: isSelectionMode ? "checkmark.circle.fill" : "checkmark.circle")
+                    Label(
+                        isSelectionMode ? "Auswahl beenden" : "Auswählen",
+                        systemImage: isSelectionMode ? "checkmark.circle.fill" : "checkmark.circle"
+                    )
                 }
                 .buttonStyle(.bordered)
-                .help("Mehrfachauswahl zum gezielten Teilen oder Hochladen (oder ⌘-Klick auf Kacheln)")
+                .help("Bilder direkt in der Ansicht selektieren (auch per Hover-Kreis, ⌘-Klick oder Shift-Klick für ganze Bereiche)")
 
                 Button {
                     showingApplePhotosPopover.toggle()
@@ -556,12 +536,12 @@ struct TimelineView: View {
                 .frame(maxWidth: 195)
 
                 Picker("Bewertung", selection: $minRatingFilter) {
-                    Text("Alle Sterne").tag(0)
+                    Text("★ Alle").tag(0)
                     Text("★ 3+").tag(3)
                     Text("★ 4+").tag(4)
                     Text("★ 5").tag(5)
                 }
-                .frame(maxWidth: 120)
+                .frame(width: 116)
 
                 Spacer()
 
@@ -638,8 +618,8 @@ struct TimelineView: View {
                             applePhotos: applePhotos,
                             isSelectionMode: isSelectionMode || !selectedItemIDs.isEmpty,
                             selectedIDs: selectedItemIDs,
-                            onToggleSelection: { item in
-                                toggleItemSelection(item)
+                            onToggleSelection: { item, extendRange in
+                                toggleItemSelection(item, extendRange: extendRange)
                             },
                             onToggleSelectDay: { dayItems in
                                 toggleDaySelection(dayItems)
@@ -650,6 +630,17 @@ struct TimelineView: View {
                                     items: day.items,
                                     allowCameraScopeFilter: true
                                 )
+                            },
+                            onCorrectItemDate: { item in
+                                if selectedItemIDs.contains(item.id) && selectedLibraryItems.count > 1 {
+                                    openBulkDateCorrectionForCurrentScope()
+                                } else {
+                                    bulkDateRequest = BulkDateEditRequest(
+                                        title: item.filename,
+                                        items: [item],
+                                        allowCameraScopeFilter: false
+                                    )
+                                }
                             },
                             onSelectItem: { item in
                                 lightboxItemID = item.id
@@ -670,7 +661,12 @@ struct TimelineView: View {
             heroCoverImage = nil
             return
         }
-        heroCoverImage = await ThumbnailService.shared.loadThumbnail(for: url, kind: .photo, maxPixelSize: 480)
+        // Load high-resolution Retina image via ImageIO so the cover banner is always razor-sharp
+        if let sharp = await ThumbnailService.shared.loadFullPhoto(for: url, maxPixelSize: 2400) {
+            heroCoverImage = sharp
+        } else {
+            heroCoverImage = await ThumbnailService.shared.loadThumbnail(for: url, kind: .photo, maxPixelSize: 1200)
+        }
     }
 
     private var emptyStateTitle: String {
@@ -697,28 +693,18 @@ struct TimelineView: View {
 
     private var multiSelectActionBar: some View {
         let chosen = selectedLibraryItems
-        return HStack(spacing: 12) {
+        return HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(theme.accent)
-            Text(chosen.isEmpty ? "Klicke auf Kacheln zum Auswählen" : "\(chosen.count) ausgewählt")
-                .font(.subheadline.weight(.medium))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chosen.isEmpty ? "Bilder anklicken zum Auswählen" : "\(chosen.count) \(chosen.count == 1 ? "Bild" : "Bilder") ausgewählt")
+                    .font(.subheadline.weight(.semibold))
+                Text("Tipp: Shift-Klick markiert ganze Bereiche · Esc beendet Auswahl")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
 
             Spacer()
-
-            ShareSheetButton(items: { chosen.map(\.url) }, disabled: chosen.isEmpty) {
-                Label("In Geteiltes Album teilen…", systemImage: "square.and.arrow.up")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-
-            Button {
-                applePhotos.startLibraryUpload(items: chosen, tripStore: tripStore)
-            } label: {
-                Label("In Apple Fotos", systemImage: "icloud.and.arrow.up")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(chosen.isEmpty || applePhotos.isBusy)
 
             Button {
                 bulkDateRequest = BulkDateEditRequest(
@@ -727,11 +713,26 @@ struct TimelineView: View {
                     allowCameraScopeFilter: true
                 )
             } label: {
-                Label("Datum ändern", systemImage: "clock.arrow.2.circlepath")
+                Label("Datum korrigieren (\(chosen.count))", systemImage: "clock.arrow.2.circlepath")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty || dateCorrectionService.isRunning)
+
+            ShareSheetButton(items: { chosen.map(\.url) }, disabled: chosen.isEmpty) {
+                Label("Teilen…", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(chosen.isEmpty || dateCorrectionService.isRunning)
+
+            Button {
+                applePhotos.startLibraryUpload(items: chosen, tripStore: tripStore)
+            } label: {
+                Label("In Fotos", systemImage: "icloud.and.arrow.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty || applePhotos.isBusy)
 
             Button {
                 for item in chosen {
@@ -746,23 +747,51 @@ struct TimelineView: View {
             .controlSize(.small)
             .disabled(chosen.isEmpty)
 
-            Button("Auswahl aufheben") {
+            Button("Aufheben") {
                 selectedItemIDs.removeAll()
+                lastSelectedAnchorID = nil
                 isSelectionMode = false
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .background(theme.subtleAccentFill)
     }
 
-    private func toggleItemSelection(_ item: LibraryMediaItem) {
+    private func openBulkDateCorrectionForCurrentScope() {
+        let scopeItems = selectedLibraryItems.isEmpty ? flattenedVisibleItems : selectedLibraryItems
+        let title = selectedLibraryItems.isEmpty
+            ? (selectedCamera.isEmpty ? "Gefilterte Medien" : "Kamera: \(selectedCamera)")
+            : "Ausgewählte Medien (\(selectedLibraryItems.count))"
+        bulkDateRequest = BulkDateEditRequest(
+            title: title,
+            items: scopeItems,
+            allowCameraScopeFilter: selectedLibraryItems.isEmpty
+        )
+    }
+
+    private func toggleItemSelection(_ item: LibraryMediaItem, extendRange: Bool) {
+        if extendRange,
+           let anchorID = lastSelectedAnchorID,
+           let startIdx = flattenedVisibleItems.firstIndex(where: { $0.id == anchorID }),
+           let endIdx = flattenedVisibleItems.firstIndex(where: { $0.id == item.id })
+        {
+            let lower = min(startIdx, endIdx)
+            let upper = max(startIdx, endIdx)
+            for idx in lower...upper {
+                selectedItemIDs.insert(flattenedVisibleItems[idx].id)
+            }
+            isSelectionMode = true
+            return
+        }
+
         if selectedItemIDs.contains(item.id) {
             selectedItemIDs.remove(item.id)
         } else {
             selectedItemIDs.insert(item.id)
+            lastSelectedAnchorID = item.id
             isSelectionMode = true
         }
     }
@@ -774,6 +803,8 @@ struct TimelineView: View {
             for id in ids { selectedItemIDs.remove(id) }
         } else {
             for id in ids { selectedItemIDs.insert(id) }
+            lastSelectedAnchorID = items.last?.id
+            isSelectionMode = true
         }
     }
 

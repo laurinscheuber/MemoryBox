@@ -534,7 +534,11 @@ struct DesignStudioSheetView: View {
             coverPreviewImage = nil
             return
         }
-        coverPreviewImage = await ThumbnailService.shared.loadThumbnail(for: url, kind: .photo, maxPixelSize: 320)
+        if let sharp = await ThumbnailService.shared.loadFullPhoto(for: url, maxPixelSize: 640) {
+            coverPreviewImage = sharp
+        } else {
+            coverPreviewImage = await ThumbnailService.shared.loadThumbnail(for: url, kind: .photo, maxPixelSize: 480)
+        }
     }
 }
 

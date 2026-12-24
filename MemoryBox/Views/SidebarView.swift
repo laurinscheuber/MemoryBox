@@ -614,7 +614,11 @@ private struct TripAvatarThumb: View {
         )
         .task(id: imageURL) {
             if let imageURL {
-                thumb = await ThumbnailService.shared.loadThumbnail(for: imageURL, kind: .photo, maxPixelSize: 120)
+                if let sharp = await ThumbnailService.shared.loadFullPhoto(for: imageURL, maxPixelSize: 256) {
+                    thumb = sharp
+                } else {
+                    thumb = await ThumbnailService.shared.loadThumbnail(for: imageURL, kind: .photo, maxPixelSize: 256)
+                }
             } else {
                 thumb = nil
             }
