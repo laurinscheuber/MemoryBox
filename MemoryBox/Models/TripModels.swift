@@ -229,25 +229,31 @@ struct DayMetadata: Codable, Sendable, Equatable {
 struct MediaItemMetadata: Codable, Sendable, Equatable {
     var isFavorite: Bool
     var note: String
+    var customCaptureDate: Date?
 
-    init(isFavorite: Bool = false, note: String = "") {
+    init(isFavorite: Bool = false, note: String = "", customCaptureDate: Date? = nil) {
         self.isFavorite = isFavorite
         self.note = note
+        self.customCaptureDate = customCaptureDate
     }
 
     var isEmpty: Bool {
-        !isFavorite && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isFavorite
+            && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && customCaptureDate == nil
     }
 
     private enum CodingKeys: String, CodingKey {
         case isFavorite
         case note
+        case customCaptureDate
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         self.note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        self.customCaptureDate = try container.decodeIfPresent(Date.self, forKey: .customCaptureDate)
     }
 }
 

@@ -522,6 +522,38 @@ final class TripStore {
         storeItemMetadata(meta, for: relativePath)
     }
 
+    func setCustomCaptureDate(_ date: Date?, for relativePath: String) {
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        meta.customCaptureDate = date
+        storeItemMetadata(meta, for: relativePath)
+    }
+
+    /// Migrates item metadata and Apple Photos sync tracking when a file is moved to a corrected `YYYY-MM-DD/` day folder.
+    func migrateItemAfterDateCorrection(
+        oldRelativePath: String,
+        newRelativePath: String,
+        customCaptureDate: Date?
+    ) {
+        var meta = tripData.items[oldRelativePath] ?? tripData.items[newRelativePath] ?? MediaItemMetadata()
+        if let customCaptureDate {
+            meta.customCaptureDate = customCaptureDate
+        }
+
+        if oldRelativePath != newRelativePath {
+            tripData.items.removeValue(forKey: oldRelativePath)
+            if applePhotosSyncedPathSet.remove(oldRelativePath) != nil {
+                applePhotosSyncedPathSet.insert(newRelativePath)
+                tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+            }
+        }
+
+        if meta.isEmpty {
+            tripData.items.removeValue(forKey: newRelativePath)
+        } else {
+            tripData.items[newRelativePath] = meta
+        }
+    }
+
     private func storeItemMetadata(_ meta: MediaItemMetadata, for relativePath: String) {
         if meta.isEmpty {
             tripData.items.removeValue(forKey: relativePath)
@@ -542,8 +574,9 @@ final class TripStore {
         }
 
         isScanningLibrary = true
+        let customDatesSnapshot: [String: Date] = tripData.items.compactMapValues(\.customCaptureDate)
         scanTask = Task { [weak self] in
-            let scanned = await Self.performLibraryScan(rootURL: rootURL)
+            let scanned = await Self.performLibraryScan(rootURL: rootURL, customDates: customDatesSnapshot)
             guard !Task.isCancelled else { return }
             self?.libraryItems = scanned
             self?.isScanningLibrary = false
@@ -585,7 +618,10 @@ final class TripStore {
         return results
     }
 
-    private static func performLibraryScan(rootURL: URL) async -> [LibraryMediaItem] {
+    private static func performLibraryScan(
+        rootURL: URL,
+        customDates: [String: Date]
+    ) async -> [LibraryMediaItem] {
         let candidateFiles: [(url: URL, relativePath: String, kind: MediaKind, fileSize: Int64)] = await Task.detached(priority: .userInitiated) {
             Self.collectLibraryFiles(in: rootURL)
         }.value
@@ -601,9 +637,10 @@ final class TripStore {
             var index = 0
             for _ in 0..<min(maxConcurrency, candidateFiles.count) {
                 let candidate = candidateFiles[index]
+                let customDate = customDates[candidate.relativePath]
                 index += 1
                 group.addTask {
-                    await Self.buildLibraryItem(candidate: candidate)
+                    await Self.buildLibraryItem(candidate: candidate, customCaptureDate: customDate)
                 }
             }
 
@@ -613,9 +650,10 @@ final class TripStore {
                 }
                 if index < candidateFiles.count, !Task.isCancelled {
                     let candidate = candidateFiles[index]
+                    let customDate = customDates[candidate.relativePath]
                     index += 1
                     group.addTask {
-                        await Self.buildLibraryItem(candidate: candidate)
+                        await Self.buildLibraryItem(candidate: candidate, customCaptureDate: customDate)
                     }
                 }
             }
@@ -631,7 +669,8 @@ final class TripStore {
     }
 
     private static func buildLibraryItem(
-        candidate: (url: URL, relativePath: String, kind: MediaKind, fileSize: Int64)
+        candidate: (url: URL, relativePath: String, kind: MediaKind, fileSize: Int64),
+        customCaptureDate: Date?
     ) async -> LibraryMediaItem? {
         if Task.isCancelled { return nil }
         let exif = await MetadataService.extractMetadata(for: candidate.url, kind: candidate.kind)
@@ -639,7 +678,10 @@ final class TripStore {
 
         let captureDate: Date
         let dayKey: String
-        if let exifDate = exif.captureDate {
+        if let customCaptureDate {
+            captureDate = customCaptureDate
+            dayKey = DateFormatters.dayKey(from: customCaptureDate)
+        } else if let exifDate = exif.captureDate {
             captureDate = exifDate
             dayKey = DateFormatters.dayKey(from: exifDate)
         } else if let folderDayKey, let parsed = DateFormatters.date(fromDayKey: folderDayKey) {

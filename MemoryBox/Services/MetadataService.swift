@@ -87,6 +87,19 @@ enum DateFormatters {
         }
     }
 
+    static func exifDateString(from date: Date) -> String {
+        lock.withLock {
+            exifDateFormatter.string(from: date)
+        }
+    }
+
+    static func iso8601DateString(from date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone.current
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
     static func parseExifDate(_ raw: String, offset: String? = nil) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("0000:00:00") else { return nil }
