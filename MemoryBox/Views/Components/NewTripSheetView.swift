@@ -146,6 +146,16 @@ struct BackupPopoverView: View {
                         .font(.caption)
                         .lineLimit(2)
                         .truncationMode(.middle)
+                    if let ssdInfo = StorageInfoService.info(for: backupURL) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "externaldrive.fill")
+                                .font(.caption2)
+                                .foregroundStyle(ssdInfo.isLowSpace ? .orange : .secondary)
+                            Text("SSD: \(ssdInfo.summaryText)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(ssdInfo.isLowSpace ? .orange : .secondary)
+                        }
+                    }
                 }
 
                 if backupService.isBackingUp, let progress = backupService.progress {

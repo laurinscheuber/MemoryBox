@@ -439,6 +439,23 @@ struct SidebarView: View {
 
     private var sidebarFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let storage = StorageInfoService.info(for: tripStore.targetFolderURL) {
+                HStack(spacing: 6) {
+                    Image(systemName: "internaldrive")
+                        .font(.caption2)
+                        .foregroundStyle(storage.isLowSpace ? .orange : .secondary)
+                    Text(storage.freeText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(storage.isLowSpace ? .orange : .secondary)
+                    Spacer()
+                    ProgressView(value: storage.usedFraction)
+                        .progressViewStyle(.linear)
+                        .frame(width: 68)
+                        .tint(storage.isLowSpace ? .orange : theme.accent)
+                }
+                .help("Freier Speicherplatz auf «\(storage.volumeName)»: \(storage.summaryText)")
+            }
+
             HStack(spacing: 6) {
                 Button {
                     showingNewTripSheet = true

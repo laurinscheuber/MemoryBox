@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     let tripStore: TripStore
@@ -7,36 +8,115 @@ struct ContentView: View {
     let backupService: BackupService
     @Bindable var updateService: UpdateService
     @Bindable var themeManager: ThemeManager
+    @Binding var showingExportSheet: Bool
+    @Binding var showingCommandPalette: Bool
 
     @Environment(\.colorScheme) private var systemColorScheme
 
     @State private var selection: SidebarDestination? = .timeline
     @State private var ingestViewModels: [String: IngestViewModel] = [:]
+    @State private var quickDropService = QuickDropImportService()
+    @State private var isDropTargeted: Bool = false
 
     private var resolvedTheme: ResolvedAppTheme {
         themeManager.resolvedTheme(systemColorScheme: systemColorScheme)
     }
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(
-                selection: $selection,
-                tripStore: tripStore,
-                deviceMonitor: deviceMonitor,
-                backupService: backupService,
-                updateService: updateService,
-                themeManager: themeManager
-            )
-        } detail: {
-            detailContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(canvasBackdrop)
+        ZStack {
+            NavigationSplitView {
+                SidebarView(
+                    selection: $selection,
+                    tripStore: tripStore,
+                    deviceMonitor: deviceMonitor,
+                    backupService: backupService,
+                    updateService: updateService,
+                    themeManager: themeManager
+                )
+            } detail: {
+                detailContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(canvasBackdrop)
+            }
+
+            // Drag & Drop visual dropzone overlay
+            if isDropTargeted {
+                ZStack {
+                    Color.black.opacity(0.42)
+                    VStack(spacing: 14) {
+                        Image(systemName: "arrow.down.doc.fill")
+                            .font(.system(size: 44))
+                            .foregroundStyle(resolvedTheme.accent)
+                        Text("Dateien in «\(tripStore.targetFolderName)» ablegen")
+                            .font(resolvedTheme.heroTitleFont(size: 22))
+                        Text("Fotos & Videos werden automatisch in YYYY-MM-DD/ sortiert · .gpx-Dateien direkt auf der Karte geladen.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(32)
+                    .background(resolvedTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(resolvedTheme.accent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 22, y: 8)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
+            // ⌘K Spotlight-style Command Palette overlay
+            if showingCommandPalette {
+                ZStack {
+                    Color.black.opacity(0.36)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            showingCommandPalette = false
+                        }
+
+                    CommandPaletteView(
+                        tripStore: tripStore,
+                        deviceMonitor: deviceMonitor,
+                        themeManager: themeManager,
+                        updateService: updateService,
+                        selection: $selection,
+                        onOpenExport: { showingExportSheet = true },
+                        onDismiss: { showingCommandPalette = false }
+                    )
+                    .padding(.top, 56)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+                .transition(.opacity)
+                .zIndex(30)
+            }
         }
         .environment(\.memoryBoxTheme, resolvedTheme)
         .tint(resolvedTheme.accent)
         .preferredColorScheme(resolvedTheme.preferredColorScheme)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleFileDrop(providers: providers)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
+                Button {
+                    showingCommandPalette.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                        Text("⌘K")
+                            .font(.caption.weight(.semibold).monospaced())
+                    }
+                }
+                .help("Schnellzugriff / Befehlspalette öffnen (⌘K)")
+
+                Button {
+                    showingExportSheet = true
+                } label: {
+                    Label("Export", systemImage: "book.closed.fill")
+                }
+                .disabled(tripStore.targetFolderURL == nil)
+                .help("Reise als PDF-Buch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
+
                 Button {
                     themeManager.showingDesignStudio = true
                 } label: {
@@ -82,7 +162,21 @@ struct ContentView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let errorMessage = tripStore.lastSaveError ?? deviceMonitor.lastErrorMessage {
+            if quickDropService.isImporting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(quickDropService.statusText)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(resolvedTheme.cardBackground)
+                .overlay(alignment: .top) {
+                    Divider().overlay(resolvedTheme.border)
+                }
+            } else if let errorMessage = tripStore.lastSaveError ?? deviceMonitor.lastErrorMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -110,6 +204,26 @@ struct ContentView: View {
                 .environment(\.memoryBoxTheme, resolvedTheme)
                 .tint(resolvedTheme.accent)
                 .preferredColorScheme(resolvedTheme.preferredColorScheme)
+        }
+        .sheet(isPresented: $showingExportSheet) {
+            TripExportSheetView(tripStore: tripStore)
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+        }
+        .alert(
+            "Drag & Drop Import abgeschlossen",
+            isPresented: Binding(
+                get: { quickDropService.lastReport != nil },
+                set: { if !$0 { quickDropService.lastReport = nil } }
+            ),
+            presenting: quickDropService.lastReport
+        ) { _ in
+            Button("OK", role: .cancel) {
+                quickDropService.lastReport = nil
+            }
+        } message: { report in
+            Text(dropReportMessage(report))
         }
         .alert(
             backupReportTitle(backupService.lastReport),
@@ -164,7 +278,8 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 favoritesOnlyMode: false,
-                onOpenMap: { selection = .map }
+                onOpenMap: { selection = .map },
+                onOpenExport: { showingExportSheet = true }
             )
         case .favorites:
             TimelineView(
@@ -172,7 +287,8 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 favoritesOnlyMode: true,
-                onOpenMap: { selection = .map }
+                onOpenMap: { selection = .map },
+                onOpenExport: { showingExportSheet = true }
             )
         case .map:
             TripMapView(
@@ -197,6 +313,57 @@ struct ContentView: View {
                 )
             }
         }
+    }
+
+    private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in fileProviders {
+                if let url = await loadDroppedFileURL(from: provider) {
+                    urls.append(url)
+                }
+            }
+            if !urls.isEmpty {
+                quickDropService.importDroppedURLs(urls, into: tripStore)
+            }
+        }
+        return true
+    }
+
+    private nonisolated func loadDroppedFileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                if let data,
+                   let str = String(data: data, encoding: .utf8),
+                   let url = URL(string: str)
+                {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private func dropReportMessage(_ report: QuickDropReport) -> String {
+        var lines: [String] = []
+        if report.importedMediaCount > 0 {
+            lines.append("Neu importiert & verifiziert (YYYY-MM-DD/): \(report.importedMediaCount)")
+        }
+        if report.importedGPXCount > 0 {
+            lines.append("GPX-Tracks auf Karte geladen: \(report.importedGPXCount)")
+        }
+        if report.skippedDuplicateCount > 0 {
+            lines.append("Bereits vorhanden (übersprungen): \(report.skippedDuplicateCount)")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(4))
+        }
+        return lines.isEmpty ? "Keine unterstützten Foto-, Video- oder GPX-Dateien gefunden." : lines.joined(separator: "\n")
     }
 
     private func viewModel(for deviceID: String) -> IngestViewModel {
