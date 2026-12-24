@@ -18,13 +18,21 @@ struct IngestGridItemView: View {
 
     private var item: DeviceMediaItem { group.primaryItem }
 
+    private var displayedThumbnail: NSImage? {
+        if let thumbnail { return thumbnail }
+        if let url = item.sourceURL {
+            return ThumbnailService.shared.cachedThumbnail(for: url, maxPixelSize: 460)
+        }
+        return ThumbnailService.shared.cachedPTPThumbnail(itemID: item.id, maxPixelSize: 460)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
                 Color(nsColor: .quaternaryLabelColor).opacity(0.12)
 
-                if let thumbnail {
-                    Image(nsImage: thumbnail)
+                if let displayedThumbnail {
+                    Image(nsImage: displayedThumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -156,11 +164,6 @@ struct IngestGridItemView: View {
             RoundedRectangle(cornerRadius: theme.style.tileCornerRadius, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: isSelected ? 2.6 : 1.2)
         )
-        .shadow(
-            color: isSelected ? theme.accent.opacity(0.32) : Color.black.opacity(0.08),
-            radius: isSelected ? 6 : 2,
-            y: 1
-        )
         .task(id: item.id) {
             await loadThumbnail()
         }
@@ -201,9 +204,17 @@ struct IngestGridItemView: View {
 
     private func loadThumbnail() async {
         if let url = item.sourceURL {
-            thumbnail = await ThumbnailService.shared.loadThumbnail(for: url, kind: item.mediaKind)
+            if let cached = ThumbnailService.shared.cachedThumbnail(for: url, maxPixelSize: 460) {
+                thumbnail = cached
+                return
+            }
+            thumbnail = await ThumbnailService.shared.loadThumbnail(for: url, kind: item.mediaKind, maxPixelSize: 460)
         } else if let cameraFile = deviceMonitor.cameraFile(for: item.id) {
-            thumbnail = await ThumbnailService.shared.loadPTPThumbnail(itemID: item.id, cameraFile: cameraFile)
+            if let cached = ThumbnailService.shared.cachedPTPThumbnail(itemID: item.id, maxPixelSize: 460) {
+                thumbnail = cached
+                return
+            }
+            thumbnail = await ThumbnailService.shared.loadPTPThumbnail(itemID: item.id, cameraFile: cameraFile, maxPixelSize: 460)
         }
     }
 }

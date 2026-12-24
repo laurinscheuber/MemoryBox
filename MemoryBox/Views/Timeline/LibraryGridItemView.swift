@@ -23,6 +23,10 @@ struct LibraryGridItemView: View {
     @State private var thumbnail: NSImage?
     @State private var isHovered: Bool = false
 
+    private var displayedThumbnail: NSImage? {
+        thumbnail ?? ThumbnailService.shared.cachedThumbnail(for: item.url, maxPixelSize: 460)
+    }
+
     var body: some View {
         Group {
             if theme.style.usesPolaroidFrame {
@@ -33,9 +37,7 @@ struct LibraryGridItemView: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
-            }
+            isHovered = hovering
         }
         .onTapGesture {
             let flags = NSEvent.modifierFlags
@@ -95,7 +97,11 @@ struct LibraryGridItemView: View {
             }
         }
         .task(id: item.id) {
-            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind)
+            if let cached = ThumbnailService.shared.cachedThumbnail(for: item.url, maxPixelSize: 460) {
+                thumbnail = cached
+                return
+            }
+            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind, maxPixelSize: 460)
         }
     }
 
@@ -106,8 +112,8 @@ struct LibraryGridItemView: View {
             ZStack {
                 Color.black.opacity(0.08)
 
-                if let thumbnail {
-                    Image(nsImage: thumbnail)
+                if let displayedThumbnail {
+                    Image(nsImage: displayedThumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -142,16 +148,10 @@ struct LibraryGridItemView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .strokeBorder(
-                    isSelected ? theme.accent : (isHovered ? theme.accent.opacity(0.75) : Color.black.opacity(0.12)),
+                    isSelected ? theme.accent : (isHovered ? theme.accent.opacity(0.75) : Color.black.opacity(0.14)),
                     lineWidth: isSelected ? 2.6 : (isHovered ? 1.8 : 1)
                 )
         )
-        .shadow(
-            color: .black.opacity(isHovered ? 0.24 : 0.12),
-            radius: isHovered ? 9 : 4,
-            y: isHovered ? 4 : 2
-        )
-        .scaleEffect(isHovered ? 1.012 : 1.0)
     }
 
     // MARK: - Editorial / Darkroom / Atelier Gallery Style
@@ -161,8 +161,8 @@ struct LibraryGridItemView: View {
         return ZStack {
             theme.inputBackground
 
-            if let thumbnail {
-                Image(nsImage: thumbnail)
+            if let displayedThumbnail {
+                Image(nsImage: displayedThumbnail)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -206,12 +206,6 @@ struct LibraryGridItemView: View {
                     lineWidth: isSelected ? 2.8 : (isHovered ? 1.8 : 1)
                 )
         )
-        .shadow(
-            color: .black.opacity(isHovered ? (theme.isDark ? 0.34 : 0.18) : (theme.isDark ? 0.18 : 0.06)),
-            radius: isHovered ? 8 : 3,
-            y: isHovered ? 3 : 1
-        )
-        .scaleEffect(isHovered ? 1.01 : 1.0)
     }
 
     // MARK: - Shared Overlays

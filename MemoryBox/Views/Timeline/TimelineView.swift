@@ -24,9 +24,11 @@ struct TimelineView: View {
     @State private var dateCorrectionService = DateCorrectionService()
     @State private var bulkDateRequest: BulkDateEditRequest?
     @State private var heroCoverImage: NSImage?
+    @State private var cachedDayGroups: [DayGroup] = []
+    @State private var cachedFlattenedItems: [LibraryMediaItem] = []
 
     private var selectedLibraryItems: [LibraryMediaItem] {
-        flattenedVisibleItems.filter { selectedItemIDs.contains($0.id) }
+        cachedFlattenedItems.filter { selectedItemIDs.contains($0.id) }
     }
 
     private var effectiveMediaFilter: LibraryMediaFilter {
@@ -34,25 +36,19 @@ struct TimelineView: View {
     }
 
     private var dayGroups: [DayGroup] {
-        tripStore.filteredDayGroups(
-            searchText: searchText,
-            mediaFilter: effectiveMediaFilter,
-            cameraFilter: selectedCamera.isEmpty ? nil : selectedCamera,
-            sortOrder: sortOrder,
-            minRating: minRatingFilter
-        )
+        cachedDayGroups
     }
 
     private var chronologicalDayNumberByKey: [String: Int] {
-        var map: [String: Int] = [:]
-        for (idx, group) in tripStore.chronologicalDayGroups.enumerated() {
-            map[group.dayKey] = idx + 1
-        }
-        return map
+        tripStore.chronologicalDayNumberByKey
     }
 
     private var flattenedVisibleItems: [LibraryMediaItem] {
-        dayGroups.flatMap(\.items)
+        cachedFlattenedItems
+    }
+
+    private var filterRefreshKey: String {
+        "\(tripStore.filterInvalidationToken)|\(tripStore.libraryItems.count)|\(searchText)|\(effectiveMediaFilter.rawValue)|\(selectedCamera)|\(minRatingFilter)|\(sortOrder.rawValue)"
     }
 
     private var lightboxItem: LibraryMediaItem? {
@@ -109,6 +105,12 @@ struct TimelineView: View {
         }
         .task(id: tripStore.effectiveCoverImageURL) {
             await loadHeroCoverImage()
+        }
+        .onAppear {
+            refreshFilteredGroups()
+        }
+        .onChange(of: filterRefreshKey) { _, _ in
+            refreshFilteredGroups()
         }
         .onChange(of: favoritesOnlyMode) { _, _ in
             lightboxItemID = nil
@@ -239,8 +241,8 @@ struct TimelineView: View {
     // MARK: - Bespoke Crisp Retina Trip Cover Hero Banner
 
     private var tripHeroBanner: some View {
-        let totalPhotos = tripStore.libraryItems.filter { $0.mediaKind == .photo }.count
-        let totalVideos = tripStore.libraryItems.filter { $0.mediaKind == .video }.count
+        let totalPhotos = tripStore.totalPhotoCount
+        let totalVideos = tripStore.totalVideoCount
         let totalDays = tripStore.chronologicalDayGroups.count
         let mappedStops = tripStore.mapDayStops.count
         let cornerRadius = theme.style.cardCornerRadius + 2
@@ -479,7 +481,7 @@ struct TimelineView: View {
                 Button {
                     showingApplePhotosPopover.toggle()
                 } label: {
-                    let unsynced = tripStore.unsyncedApplePhotosItems(from: tripStore.libraryItems).count
+                    let unsynced = tripStore.unsyncedApplePhotosTotalCount
                     let pendingPull = applePhotos.pendingPullCount
                     let badgeCount = pendingPull > 0 ? pendingPull : unsynced
                     HStack(spacing: 5) {
@@ -654,6 +656,18 @@ struct TimelineView: View {
                 .padding(20)
             }
         }
+    }
+
+    private func refreshFilteredGroups() {
+        let computed = tripStore.filteredDayGroups(
+            searchText: searchText,
+            mediaFilter: effectiveMediaFilter,
+            cameraFilter: selectedCamera.isEmpty ? nil : selectedCamera,
+            sortOrder: sortOrder,
+            minRating: minRatingFilter
+        )
+        cachedDayGroups = computed
+        cachedFlattenedItems = computed.flatMap(\.items)
     }
 
     private func loadHeroCoverImage() async {

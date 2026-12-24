@@ -5,13 +5,13 @@ import ImageCaptureCore
 import ImageIO
 import QuickLookThumbnailing
 
-/// Serializes PTP thumbnail/download requests gently so USB cameras (e.g. Nikon Z fc) remain responsive.
-private actor PTPRequestGate {
+/// Serializes concurrent decoding/IPC work so fast scrolling never saturates CPU, disk, or USB cameras.
+private actor ConcurrencyGate {
     private let maxConcurrent: Int
     private var activeCount: Int = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(maxConcurrent: Int = 2) {
+    init(maxConcurrent: Int) {
         self.maxConcurrent = maxConcurrent
     }
 
@@ -40,20 +40,21 @@ final class ThumbnailService: @unchecked Sendable {
 
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 800
-        cache.totalCostLimit = 250 * 1024 * 1024
+        cache.countLimit = 1200
+        cache.totalCostLimit = 320 * 1024 * 1024
         return cache
     }()
 
     private let fullImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 24
-        cache.totalCostLimit = 200 * 1024 * 1024
+        cache.totalCostLimit = 220 * 1024 * 1024
         return cache
     }()
 
-    private let ptpThumbnailGate = PTPRequestGate(maxConcurrent: 2)
-    private let ptpPreviewGate = PTPRequestGate(maxConcurrent: 1)
+    private let localThumbnailGate = ConcurrencyGate(maxConcurrent: 4)
+    private let ptpThumbnailGate = ConcurrencyGate(maxConcurrent: 2)
+    private let ptpPreviewGate = ConcurrencyGate(maxConcurrent: 1)
 
     private let previewCacheRoot: URL = {
         let url = FileManager.default.temporaryDirectory
@@ -76,33 +77,65 @@ final class ThumbnailService: @unchecked Sendable {
         thumbnailCache.object(forKey: key as NSString)
     }
 
-    // MARK: - Local / Volume File Thumbnails (QuickLookThumbnailing + Fallbacks)
+    /// Synchronous RAM lookup so recycled scroll tiles render on frame 0 without flicker or async hops.
+    func cachedThumbnail(for url: URL, maxPixelSize: CGFloat = 460) -> NSImage? {
+        let cacheKey = "url:\(url.path):\(Int(maxPixelSize))"
+        return thumbnailCache.object(forKey: cacheKey as NSString)
+    }
 
-    func loadThumbnail(for url: URL, kind: MediaKind, maxPixelSize: CGFloat = 440) async -> NSImage? {
+    func cachedPTPThumbnail(itemID: String, maxPixelSize: Int = 460) -> NSImage? {
+        let cacheKey = "ptp:\(itemID):\(maxPixelSize)"
+        return thumbnailCache.object(forKey: cacheKey as NSString)
+    }
+
+    // MARK: - Local / Volume File Thumbnails (Fast In-Process ImageIO + Bounded Concurrency)
+
+    func loadThumbnail(for url: URL, kind: MediaKind, maxPixelSize: CGFloat = 460) async -> NSImage? {
         let cacheKey = "url:\(url.path):\(Int(maxPixelSize))"
         if let cached = thumbnailCache.object(forKey: cacheKey as NSString) {
             return cached
         }
 
-        if let qlImage = await generateQuickLookThumbnail(for: url, maxPixelSize: maxPixelSize) {
-            thumbnailCache.setObject(qlImage, forKey: cacheKey as NSString)
-            return qlImage
+        if Task.isCancelled { return nil }
+
+        await localThumbnailGate.acquire()
+        defer {
+            Task { await localThumbnailGate.release() }
         }
 
-        let fallback: NSImage?
+        if Task.isCancelled { return nil }
+
+        // Re-check cache after waiting on the gate (another tile may have populated it)
+        if let cached = thumbnailCache.object(forKey: cacheKey as NSString) {
+            return cached
+        }
+
+        let loaded: NSImage?
         switch kind {
         case .photo:
-            fallback = await Task.detached(priority: .utility) {
-                Self.loadImageIOThumbnail(for: url, maxPixelSize: Int(maxPixelSize))
-            }.value
+            // Fast in-process ImageIO subsampled decode avoids QuickLook XPC stalls during rapid scrolling.
+            let targetPixels = Int(maxPixelSize)
+            if let fastImage = await Task.detached(priority: .userInitiated, operation: {
+                Self.loadImageIOThumbnail(for: url, maxPixelSize: targetPixels)
+            }).value {
+                loaded = fastImage
+            } else {
+                loaded = await generateQuickLookThumbnail(for: url, maxPixelSize: maxPixelSize)
+            }
+
         case .video:
-            fallback = await Self.loadVideoFrameThumbnail(for: url, maxPixelSize: maxPixelSize)
+            if let videoFrame = await Self.loadVideoFrameThumbnail(for: url, maxPixelSize: maxPixelSize) {
+                loaded = videoFrame
+            } else {
+                loaded = await generateQuickLookThumbnail(for: url, maxPixelSize: maxPixelSize)
+            }
         }
 
-        if let fallback {
-            thumbnailCache.setObject(fallback, forKey: cacheKey as NSString)
+        if let loaded {
+            let cost = Int(loaded.size.width * loaded.size.height * 4)
+            thumbnailCache.setObject(loaded, forKey: cacheKey as NSString, cost: max(1, cost))
         }
-        return fallback
+        return loaded
     }
 
     // MARK: - PTP Camera Item Thumbnails
@@ -110,12 +143,14 @@ final class ThumbnailService: @unchecked Sendable {
     func loadPTPThumbnail(
         itemID: String,
         cameraFile: ICCameraFile,
-        maxPixelSize: Int = 440
+        maxPixelSize: Int = 460
     ) async -> NSImage? {
         let cacheKey = "ptp:\(itemID):\(maxPixelSize)"
         if let cached = thumbnailCache.object(forKey: cacheKey as NSString) {
             return cached
         }
+
+        if Task.isCancelled { return nil }
 
         await ptpThumbnailGate.acquire()
         defer {
@@ -223,7 +258,8 @@ final class ThumbnailService: @unchecked Sendable {
     // MARK: - Private Generators
 
     private func generateQuickLookThumbnail(for url: URL, maxPixelSize: CGFloat) async -> NSImage? {
-        let size = CGSize(width: maxPixelSize, height: maxPixelSize)
+        let pointSize = max(120, maxPixelSize / 2.0)
+        let size = CGSize(width: pointSize, height: pointSize)
         let request = QLThumbnailGenerator.Request(
             fileAt: url,
             size: size,

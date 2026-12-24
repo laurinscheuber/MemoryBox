@@ -62,6 +62,7 @@ struct DaySectionView: View {
     }
 
     var body: some View {
+        let coverPath = tripStore.effectiveCoverStandardizedPath
         VStack(alignment: .leading, spacing: 16) {
             dayHeaderCard
 
@@ -72,9 +73,9 @@ struct DaySectionView: View {
                         item: item,
                         isFavorite: itemMeta.isFavorite,
                         rating: itemMeta.rating,
-                        hasNote: !itemMeta.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        hasNote: !itemMeta.note.isEmpty,
                         hasQuickEdit: itemMeta.hasActiveEdit,
-                        isTripCover: tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL,
+                        isTripCover: coverPath != nil && coverPath == item.url.path,
                         isSelectionMode: isSelectionMode,
                         isSelected: selectedIDs.contains(item.id),
                         selectedCount: selectedIDs.count,
@@ -294,7 +295,6 @@ struct DaySectionView: View {
             RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous)
                 .strokeBorder(theme.border, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(theme.isDark ? 0.22 : 0.05), radius: 8, y: 2)
     }
 
     private var placeSearchPopover: some View {

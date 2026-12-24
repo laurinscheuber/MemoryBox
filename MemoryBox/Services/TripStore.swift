@@ -14,12 +14,34 @@ final class TripStore {
     private(set) var savedTrips: [SavedTrip] = []
     private(set) var activeTripID: UUID?
     private(set) var targetFolderURL: URL?
-    private(set) var tripData: TripData = TripData()
-    private(set) var libraryItems: [LibraryMediaItem] = []
+    private(set) var tripData: TripData = TripData() {
+        didSet { rebuildMetadataCaches() }
+    }
+    private(set) var libraryItems: [LibraryMediaItem] = [] {
+        didSet { rebuildLibraryCaches() }
+    }
     private(set) var isScanningLibrary: Bool = false
     private(set) var lastSaveError: String?
     private(set) var lastSavedAt: Date?
 
+    // Precomputed O(1) caches so scrolling hundreds of photos never runs FileManager or sorting on the main thread
+    private(set) var geotaggedItems: [LibraryMediaItem] = []
+    private(set) var chronologicalDayGroups: [DayGroup] = []
+    private(set) var chronologicalDayNumberByKey: [String: Int] = [:]
+    private(set) var mapDayStops: [TripMapDayStop] = []
+    private(set) var unmappedDayGroups: [DayGroup] = []
+    private(set) var effectiveCoverImageURL: URL?
+    private(set) var effectiveCoverStandardizedPath: String?
+    private(set) var tripDateRangeText: String?
+    private(set) var availableCameraModels: [String] = []
+    private(set) var favoriteCount: Int = 0
+    private(set) var totalPhotoCount: Int = 0
+    private(set) var totalVideoCount: Int = 0
+    private(set) var unsyncedApplePhotosTotalCount: Int = 0
+    private(set) var filterInvalidationToken: Int = 0
+
+    private var cachedCustomCoverCandidate: String?
+    private var cachedCustomCoverValidURL: URL?
     private var importedKeySet: Set<String> = []
     private var ignoredKeySet: Set<String> = []
     private var applePhotosSyncedPathSet: Set<String> = []
@@ -56,16 +78,46 @@ final class TripStore {
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    var geotaggedItems: [LibraryMediaItem] {
-        libraryItems.filter {
-            guard let lat = $0.exif.latitude, let lon = $0.exif.longitude else { return false }
-            return abs(lat) > 0.0001 || abs(lon) > 0.0001
-        }
+    var mapBadgeCount: Int {
+        let stopCount = mapDayStops.count
+        if stopCount > 0 { return stopCount }
+        if !gpxTracks.isEmpty { return gpxTracks.count }
+        return geotaggedItems.count
     }
 
-    var chronologicalDayGroups: [DayGroup] {
+    var hasCustomCoverImage: Bool {
+        (tripData.coverCustomImagePath?.isEmpty == false)
+            || (tripData.coverImageRelativePath?.isEmpty == false)
+    }
+
+    var dataFileURL: URL? {
+        targetFolderURL?.appendingPathComponent(Self.dataFilename, isDirectory: false)
+    }
+
+    private func rebuildLibraryCaches() {
+        var geo: [LibraryMediaItem] = []
+        var cameras = Set<String>()
+        var photos = 0
+        var videos = 0
+
+        for item in libraryItems {
+            if item.mediaKind == .photo {
+                photos += 1
+            } else {
+                videos += 1
+            }
+            if let cam = item.exif.displayCameraName {
+                cameras.insert(cam)
+            }
+            if let lat = item.exif.latitude, let lon = item.exif.longitude,
+               abs(lat) > 0.0001 || abs(lon) > 0.0001
+            {
+                geo.append(item)
+            }
+        }
+
         let grouped = Dictionary(grouping: libraryItems) { $0.dayKey }
-        return grouped.keys.sorted().map { dayKey in
+        let sortedDays: [DayGroup] = grouped.keys.sorted().map { dayKey in
             let items = (grouped[dayKey] ?? []).sorted { lhs, rhs in
                 if lhs.captureDate != rhs.captureDate { return lhs.captureDate < rhs.captureDate }
                 return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
@@ -77,17 +129,90 @@ final class TripStore {
                 items: items
             )
         }
+
+        var dayNumberMap: [String: Int] = [:]
+        for (idx, day) in sortedDays.enumerated() {
+            dayNumberMap[day.dayKey] = idx + 1
+        }
+
+        let newRangeText: String?
+        if let first = sortedDays.first?.date, let last = sortedDays.last?.date {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "de_CH")
+            formatter.dateFormat = "d. MMM yyyy"
+            let firstStr = formatter.string(from: first)
+            let lastStr = formatter.string(from: last)
+            newRangeText = firstStr == lastStr ? firstStr : "\(firstStr) – \(lastStr)"
+        } else {
+            newRangeText = nil
+        }
+
+        let sortedCameras = cameras.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
+        if geotaggedItems != geo { geotaggedItems = geo }
+        if chronologicalDayGroups != sortedDays { chronologicalDayGroups = sortedDays }
+        if chronologicalDayNumberByKey != dayNumberMap { chronologicalDayNumberByKey = dayNumberMap }
+        if tripDateRangeText != newRangeText { tripDateRangeText = newRangeText }
+        if availableCameraModels != sortedCameras { availableCameraModels = sortedCameras }
+        if totalPhotoCount != photos { totalPhotoCount = photos }
+        if totalVideoCount != videos { totalVideoCount = videos }
+
+        rebuildMetadataCaches()
     }
 
-    /// Chronological list of trip days that have coordinates (either via day pin / geocoded location or via EXIF/Apple Photos GPS).
-    var mapDayStops: [TripMapDayStop] {
+    private func rebuildMetadataCaches() {
+        // 1. Favorites & unsynced Apple Photos counts (pure RAM scan, microsecond-fast)
+        var favs = 0
+        var unsynced = 0
+        var firstFavPhoto: LibraryMediaItem?
+        var firstPhoto: LibraryMediaItem?
+        let skipRaw = tripData.applePhotosRawMode == .skipRaw
+
+        for item in libraryItems {
+            let isFav = tripData.items[item.relativePath]?.isFavorite ?? false
+            if isFav { favs += 1 }
+            if item.mediaKind == .photo {
+                if firstPhoto == nil { firstPhoto = item }
+                if isFav && firstFavPhoto == nil { firstFavPhoto = item }
+            }
+            if !applePhotosSyncedPathSet.contains(item.relativePath) {
+                if !(skipRaw && item.mediaKind == .photo && item.isRaw) {
+                    unsynced += 1
+                }
+            }
+        }
+
+        if favoriteCount != favs { favoriteCount = favs }
+        if unsyncedApplePhotosTotalCount != unsynced { unsyncedApplePhotosTotalCount = unsynced }
+
+        // 2. Effective Cover Image URL (checks disk ONLY when custom cover path actually changes!)
+        let candidateKey = "\(targetFolderURL?.path ?? "")|\(tripData.coverCustomImagePath ?? "")|\(tripData.coverImageRelativePath ?? "")"
+        if cachedCustomCoverCandidate != candidateKey {
+            cachedCustomCoverCandidate = candidateKey
+            let fm = FileManager.default
+            if let customPath = tripData.coverCustomImagePath, !customPath.isEmpty, fm.fileExists(atPath: customPath) {
+                cachedCustomCoverValidURL = URL(fileURLWithPath: customPath)
+            } else if let relPath = tripData.coverImageRelativePath, !relPath.isEmpty, let root = targetFolderURL {
+                let candidateURL = root.appendingPathComponent(relPath, isDirectory: false)
+                cachedCustomCoverValidURL = fm.fileExists(atPath: candidateURL.path) ? candidateURL : nil
+            } else {
+                cachedCustomCoverValidURL = nil
+            }
+        }
+
+        let resolvedCover = cachedCustomCoverValidURL ?? firstFavPhoto?.url ?? firstPhoto?.url ?? libraryItems.first?.url
+        let resolvedCoverPath = resolvedCover?.standardizedFileURL.path
+        if effectiveCoverImageURL != resolvedCover { effectiveCoverImageURL = resolvedCover }
+        if effectiveCoverStandardizedPath != resolvedCoverPath { effectiveCoverStandardizedPath = resolvedCoverPath }
+
+        // 3. Map Day Stops & Unmapped Days
         var stops: [TripMapDayStop] = []
-        let allDays = chronologicalDayGroups
         var seenDayKeys = Set<String>()
 
-        for (index, group) in allDays.enumerated() {
+        for (index, group) in chronologicalDayGroups.enumerated() {
             seenDayKeys.insert(group.dayKey)
-            let meta = dayMetadata(for: group.dayKey)
+            let meta = tripData.days[group.dayKey] ?? DayMetadata()
 
             if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude {
                 stops.append(
@@ -104,13 +229,19 @@ final class TripStore {
                     )
                 )
             } else {
-                let gpsItems = group.items.filter {
-                    guard let lat = $0.exif.latitude, let lon = $0.exif.longitude else { return false }
-                    return abs(lat) > 0.0001 || abs(lon) > 0.0001
+                var latSum = 0.0
+                var lonSum = 0.0
+                var gpsCount = 0
+                for item in group.items {
+                    if let lat = item.exif.latitude, let lon = item.exif.longitude,
+                       abs(lat) > 0.0001 || abs(lon) > 0.0001
+                    {
+                        latSum += lat
+                        lonSum += lon
+                        gpsCount += 1
+                    }
                 }
-                if !gpsItems.isEmpty {
-                    let avgLat = gpsItems.compactMap(\.exif.latitude).reduce(0, +) / Double(gpsItems.count)
-                    let avgLon = gpsItems.compactMap(\.exif.longitude).reduce(0, +) / Double(gpsItems.count)
+                if gpsCount > 0 {
                     stops.append(
                         TripMapDayStop(
                             dayKey: group.dayKey,
@@ -118,8 +249,8 @@ final class TripStore {
                             formattedDate: group.formattedDate,
                             locationName: meta.location,
                             title: meta.title,
-                            latitude: avgLat,
-                            longitude: avgLon,
+                            latitude: latSum / Double(gpsCount),
+                            longitude: lonSum / Double(gpsCount),
                             isFromDayPin: false,
                             items: group.items
                         )
@@ -128,9 +259,8 @@ final class TripStore {
             }
         }
 
-        // Also include days that only exist in metadata with saved coordinates
         for dayKey in tripData.days.keys.sorted() where !seenDayKeys.contains(dayKey) {
-            let meta = dayMetadata(for: dayKey)
+            let meta = tripData.days[dayKey] ?? DayMetadata()
             if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude {
                 stops.append(
                     TripMapDayStop(
@@ -148,79 +278,13 @@ final class TripStore {
             }
         }
 
-        return stops.sorted { $0.dayKey < $1.dayKey }
-    }
+        stops.sort { $0.dayKey < $1.dayKey }
+        let mappedKeys = Set(stops.map(\.dayKey))
+        let unmapped = chronologicalDayGroups.filter { !mappedKeys.contains($0.dayKey) }
 
-    var unmappedDayGroups: [DayGroup] {
-        let mappedKeys = Set(mapDayStops.map(\.dayKey))
-        return chronologicalDayGroups.filter { !mappedKeys.contains($0.dayKey) }
-    }
-
-    var mapBadgeCount: Int {
-        let stopCount = mapDayStops.count
-        if stopCount > 0 { return stopCount }
-        if !gpxTracks.isEmpty { return gpxTracks.count }
-        return geotaggedItems.count
-    }
-
-    /// Resolves the active trip's profile / cover picture: explicit custom image -> chosen trip photo -> first favorite photo -> first photo.
-    var effectiveCoverImageURL: URL? {
-        let fm = FileManager.default
-        if let customPath = tripData.coverCustomImagePath,
-           !customPath.isEmpty,
-           fm.fileExists(atPath: customPath)
-        {
-            return URL(fileURLWithPath: customPath)
-        }
-        if let relPath = tripData.coverImageRelativePath,
-           !relPath.isEmpty,
-           let root = targetFolderURL
-        {
-            let url = root.appendingPathComponent(relPath, isDirectory: false)
-            if fm.fileExists(atPath: url.path) {
-                return url
-            }
-        }
-        if let firstFavPhoto = libraryItems.first(where: { $0.mediaKind == .photo && isFavorite(relativePath: $0.relativePath) }) {
-            return firstFavPhoto.url
-        }
-        if let firstPhoto = libraryItems.first(where: { $0.mediaKind == .photo }) {
-            return firstPhoto.url
-        }
-        return libraryItems.first?.url
-    }
-
-    var hasCustomCoverImage: Bool {
-        (tripData.coverCustomImagePath?.isEmpty == false)
-            || (tripData.coverImageRelativePath?.isEmpty == false)
-    }
-
-    var tripDateRangeText: String? {
-        guard let first = chronologicalDayGroups.first?.date,
-              let last = chronologicalDayGroups.last?.date
-        else { return nil }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "de_CH")
-        formatter.dateFormat = "d. MMM yyyy"
-        let firstStr = formatter.string(from: first)
-        let lastStr = formatter.string(from: last)
-        return firstStr == lastStr ? firstStr : "\(firstStr) – \(lastStr)"
-    }
-
-    var dataFileURL: URL? {
-        targetFolderURL?.appendingPathComponent(Self.dataFilename, isDirectory: false)
-    }
-
-    var availableCameraModels: [String] {
-        let models = Set(libraryItems.compactMap { $0.exif.displayCameraName })
-        return models.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
-    var favoriteCount: Int {
-        libraryItems.reduce(0) { count, item in
-            count + (isFavorite(relativePath: item.relativePath) ? 1 : 0)
-        }
+        if mapDayStops != stops { mapDayStops = stops }
+        if unmappedDayGroups != unmapped { unmappedDayGroups = unmapped }
+        filterInvalidationToken &+= 1
     }
 
     // MARK: - Multi-Trip & Target Folder Management
@@ -530,6 +594,7 @@ final class TripStore {
         applePhotosSyncedPathSet = Set(tripData.applePhotosSyncedPaths)
         applePhotosUploadedAssetIDSet = Set(tripData.applePhotosUploadedAssetIDs)
         applePhotosPulledAssetIDSet = Set(tripData.applePhotosPulledAssetIDs)
+        rebuildMetadataCaches()
     }
 
     // MARK: - Apple Photos Two-Way Sync Tracking & Preferences
