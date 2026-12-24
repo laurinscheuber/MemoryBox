@@ -3,6 +3,12 @@ import Foundation
 import Observation
 import Photos
 
+struct ApplePhotosAlbumOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let isShared: Bool
+}
+
 struct ApplePhotosUploadItem: Sendable, Hashable {
     let url: URL
     let relativePath: String
@@ -12,6 +18,19 @@ struct ApplePhotosUploadItem: Sendable, Hashable {
 }
 
 struct ApplePhotosSyncProgress: Sendable, Equatable {
+    enum Direction: Sendable {
+        case uploadToPhotos
+        case pullFromPhotos
+
+        var title: String {
+            switch self {
+            case .uploadToPhotos: return "Importiere in Apple Fotos"
+            case .pullFromPhotos: return "Synchronisiere aus Apple Fotos"
+            }
+        }
+    }
+
+    var direction: Direction = .uploadToPhotos
     var currentFilename: String
     var completedCount: Int
     var totalCount: Int
@@ -32,6 +51,13 @@ struct ApplePhotosUploadOutcome: Identifiable, Sendable {
     let errors: [String]
 }
 
+struct ApplePhotosPullOutcome: Identifiable, Sendable {
+    let id = UUID()
+    let downloadedCount: Int
+    let wasCancelled: Bool
+    let errors: [String]
+}
+
 private struct PreparedPhotoAsset: Sendable {
     let displayFilename: String
     let mediaKind: MediaKind
@@ -43,17 +69,31 @@ private struct PreparedPhotoAsset: Sendable {
 
 @MainActor
 @Observable
-final class ApplePhotosService {
+final class ApplePhotosService: NSObject {
     private(set) var authorizationStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     private(set) var availableAlbums: [String] = []
+    private(set) var regularAlbumOptions: [ApplePhotosAlbumOption] = []
+    private(set) var sharedAlbumOptions: [ApplePhotosAlbumOption] = []
+    private(set) var pendingPullCount: Int = 0
     private(set) var isUploading: Bool = false
+    private(set) var isPulling: Bool = false
     private(set) var uploadProgress: ApplePhotosSyncProgress?
     var lastUploadReport: ApplePhotosUploadOutcome?
+    var lastPullReport: ApplePhotosPullOutcome?
+
+    var isBusy: Bool {
+        isUploading || isPulling
+    }
 
     private var cancelRequested = false
     private var uploadTask: Task<Void, Never>?
+    private var pullTask: Task<Void, Never>?
+    private var changeDebounceTask: Task<Void, Never>?
+    private var isObservingLibrary = false
+    private weak var observedTripStore: TripStore?
 
-    init() {
+    override init() {
+        super.init()
         refreshAuthorizationStatus()
     }
 
@@ -76,10 +116,21 @@ final class ApplePhotosService {
         }
     }
 
+    func attachTripStore(_ tripStore: TripStore) {
+        observedTripStore = tripStore
+        refreshAuthorizationStatus()
+        registerObserverIfPossible()
+        refreshPendingPullCount(tripStore: tripStore)
+        if tripStore.applePhotosPullConfig.autoSyncEnabled && tripStore.applePhotosPullConfig.isConfigured && isAuthorized {
+            startPullFromApplePhotos(tripStore: tripStore, silent: true)
+        }
+    }
+
     func refreshAuthorizationStatus() {
         authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if isAuthorized {
-            loadRegularAlbums()
+            loadAllAlbums()
+            registerObserverIfPossible()
         }
     }
 
@@ -88,7 +139,8 @@ final class ApplePhotosService {
         authorizationStatus = current
 
         if current == .authorized || current == .limited {
-            loadRegularAlbums()
+            loadAllAlbums()
+            registerObserverIfPossible()
             return true
         }
 
@@ -100,45 +152,72 @@ final class ApplePhotosService {
         authorizationStatus = granted
         let ok = (granted == .authorized || granted == .limited)
         if ok {
-            loadRegularAlbums()
+            loadAllAlbums()
+            registerObserverIfPossible()
+            if let tripStore = observedTripStore {
+                refreshPendingPullCount(tripStore: tripStore)
+            }
         }
         return ok
     }
 
-    func loadRegularAlbums() {
+    func loadAllAlbums() {
         guard isAuthorized else {
             availableAlbums = []
+            regularAlbumOptions = []
+            sharedAlbumOptions = []
             return
         }
 
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "localizedTitle", ascending: true)]
-        let result = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options)
 
+        let regularResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options)
+        var regularList: [ApplePhotosAlbumOption] = []
         var names: [String] = []
-        var seen = Set<String>()
-        result.enumerateObjects { collection, _, _ in
-            if let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !title.isEmpty,
-               seen.insert(title).inserted
-            {
+        var seenNames = Set<String>()
+
+        regularResult.enumerateObjects { collection, _, _ in
+            guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty
+            else { return }
+            regularList.append(
+                ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: false)
+            )
+            if seenNames.insert(title).inserted {
                 names.append(title)
             }
         }
+
+        let sharedResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: options)
+        var sharedList: [ApplePhotosAlbumOption] = []
+        sharedResult.enumerateObjects { collection, _, _ in
+            guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty
+            else { return }
+            sharedList.append(
+                ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: true)
+            )
+        }
+
+        regularAlbumOptions = regularList
+        sharedAlbumOptions = sharedList
         availableAlbums = names
     }
 
     func cancelCurrentUpload() {
         cancelRequested = true
         uploadTask?.cancel()
+        pullTask?.cancel()
     }
 
-    /// Starts a standalone Apple Photos upload from the Timeline / Lightbox UI with live progress reporting.
+    // MARK: - Upload Local Files TO Apple Photos
+
     func startLibraryUpload(
         items: [LibraryMediaItem],
         tripStore: TripStore
     ) {
-        guard !isUploading else { return }
+        guard !isBusy else { return }
 
         let unsynced = tripStore.unsyncedApplePhotosItems(from: items)
         guard !unsynced.isEmpty else {
@@ -180,10 +259,10 @@ final class ApplePhotosService {
             self.isUploading = false
             self.uploadProgress = nil
             self.lastUploadReport = outcome
+            self.refreshPendingPullCount(tripStore: tripStore)
         }
     }
 
-    /// Core PhotoKit import routine usable both from `IngestView` (after verified copy) and `TimelineView`.
     func importFiles(
         _ items: [ApplePhotosUploadItem],
         albumName: String?,
@@ -233,7 +312,7 @@ final class ApplePhotosService {
         if let cleanedAlbumName, !cleanedAlbumName.isEmpty {
             do {
                 targetAlbumIdentifier = try await findOrCreateRegularAlbum(named: cleanedAlbumName)
-                loadRegularAlbums()
+                loadAllAlbums()
             } catch {
                 targetAlbumIdentifier = nil
                 errors.append("Album «\(cleanedAlbumName)» konnte nicht erstellt werden (Medien werden trotzdem in die Mediathek importiert): \(error.localizedDescription)")
@@ -255,6 +334,7 @@ final class ApplePhotosService {
 
             onProgress(
                 ApplePhotosSyncProgress(
+                    direction: .uploadToPhotos,
                     currentFilename: asset.displayFilename,
                     completedCount: index,
                     totalCount: total
@@ -262,10 +342,13 @@ final class ApplePhotosService {
             )
 
             do {
-                try await performSingleAssetImport(asset, albumLocalIdentifier: targetAlbumIdentifier)
+                let createdAssetID = try await performSingleAssetImport(asset, albumLocalIdentifier: targetAlbumIdentifier)
                 importedAssets += 1
                 syncedPaths.append(contentsOf: asset.coveredRelativePaths)
-                tripStore.recordApplePhotosSynced(relativePaths: asset.coveredRelativePaths)
+                tripStore.recordApplePhotosSynced(
+                    relativePaths: asset.coveredRelativePaths,
+                    uploadedAssetIDs: createdAssetID.map { [$0] } ?? []
+                )
             } catch is CancellationError {
                 wasCancelled = true
                 break
@@ -275,6 +358,7 @@ final class ApplePhotosService {
 
             onProgress(
                 ApplePhotosSyncProgress(
+                    direction: .uploadToPhotos,
                     currentFilename: asset.displayFilename,
                     completedCount: index + 1,
                     totalCount: total
@@ -290,6 +374,139 @@ final class ApplePhotosService {
             wasCancelled: wasCancelled,
             errors: errors
         )
+    }
+
+    // MARK: - Pull FROM Apple Photos (Shared Albums, Regular Albums, or Date Range) -> Local Trip Folder
+
+    func refreshPendingPullCount(tripStore: TripStore) {
+        guard isAuthorized, tripStore.targetFolderURL != nil else {
+            pendingPullCount = 0
+            return
+        }
+        let config = tripStore.applePhotosPullConfig
+        guard config.isConfigured else {
+            pendingPullCount = 0
+            return
+        }
+
+        let assets = fetchMatchingPullAssets(config: config)
+        var pending = 0
+        for asset in assets {
+            if !tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier) {
+                pending += 1
+            }
+        }
+        pendingPullCount = pending
+    }
+
+    func startPullFromApplePhotos(tripStore: TripStore, silent: Bool = false) {
+        guard !isBusy else { return }
+        guard let targetFolderURL = tripStore.targetFolderURL else { return }
+        let config = tripStore.applePhotosPullConfig
+        guard config.isConfigured else { return }
+
+        isPulling = true
+        cancelRequested = false
+
+        pullTask = Task { [weak self] in
+            guard let self else { return }
+
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.isPulling = false
+                if !silent {
+                    self.lastPullReport = ApplePhotosPullOutcome(
+                        downloadedCount: 0,
+                        wasCancelled: false,
+                        errors: ["Kein Zugriff auf Apple Fotos. Bitte erlaube den Zugriff unter Systemeinstellungen → Datenschutz & Sicherheit → Fotos."]
+                    )
+                }
+                return
+            }
+
+            let allMatching = self.fetchMatchingPullAssets(config: config)
+            let newAssets = allMatching.filter { !tripStore.isKnownApplePhotosAsset(localIdentifier: $0.localIdentifier) }
+
+            guard !newAssets.isEmpty else {
+                self.isPulling = false
+                self.uploadProgress = nil
+                self.pendingPullCount = 0
+                if !silent {
+                    self.lastPullReport = ApplePhotosPullOutcome(
+                        downloadedCount: 0,
+                        wasCancelled: false,
+                        errors: []
+                    )
+                }
+                return
+            }
+
+            var downloaded = 0
+            var errors: [String] = []
+            var wasCancelled = false
+            let total = newAssets.count
+
+            for (index, asset) in newAssets.enumerated() {
+                if self.cancelRequested || Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+
+                guard let resource = Self.selectPrimaryResource(for: asset) else {
+                    continue
+                }
+                let displayName = resource.originalFilename.isEmpty ? "IMG_\(index + 1).JPG" : resource.originalFilename
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .pullFromPhotos,
+                    currentFilename: displayName,
+                    completedCount: index,
+                    totalCount: total
+                )
+
+                do {
+                    let result = try await Self.exportResourceToTripFolder(
+                        resource: resource,
+                        assetCreationDate: asset.creationDate,
+                        targetFolderURL: targetFolderURL
+                    )
+                    tripStore.recordApplePhotosPulled(
+                        assetID: asset.localIdentifier,
+                        relativePath: result.relativePath,
+                        importKey: result.importKey
+                    )
+                    downloaded += 1
+                } catch is CancellationError {
+                    wasCancelled = true
+                    break
+                } catch {
+                    errors.append("\(displayName): \(error.localizedDescription)")
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .pullFromPhotos,
+                    currentFilename: displayName,
+                    completedCount: index + 1,
+                    totalCount: total
+                )
+            }
+
+            self.isPulling = false
+            self.uploadProgress = nil
+            self.refreshPendingPullCount(tripStore: tripStore)
+
+            if downloaded > 0 {
+                tripStore.scanLibrary()
+            }
+
+            if !silent || !errors.isEmpty {
+                self.lastPullReport = ApplePhotosPullOutcome(
+                    downloadedCount: downloaded,
+                    wasCancelled: wasCancelled,
+                    errors: errors
+                )
+            }
+        }
     }
 
     func openApplePhotosApp() {
@@ -326,7 +543,201 @@ final class ApplePhotosService {
         }
     }
 
-    // MARK: - Private PhotoKit Operations
+    // MARK: - Private PhotoKit Helpers
+
+    private func registerObserverIfPossible() {
+        guard isAuthorized, !isObservingLibrary else { return }
+        isObservingLibrary = true
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    private func handlePhotoLibraryDidChange() {
+        changeDebounceTask?.cancel()
+        changeDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, let self else { return }
+            self.loadAllAlbums()
+            guard let tripStore = self.observedTripStore else { return }
+            self.refreshPendingPullCount(tripStore: tripStore)
+            if tripStore.applePhotosPullConfig.autoSyncEnabled && self.pendingPullCount > 0 && !self.isBusy {
+                self.startPullFromApplePhotos(tripStore: tripStore, silent: true)
+            }
+        }
+    }
+
+    private func fetchMatchingPullAssets(config: ApplePhotosPullConfig) -> [PHAsset] {
+        switch config.mode {
+        case .disabled:
+            return []
+
+        case .album:
+            guard let collection = resolvePullAlbumCollection(config: config) else { return [] }
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+            let result = PHAsset.fetchAssets(in: collection, options: options)
+            var assets: [PHAsset] = []
+            assets.reserveCapacity(result.count)
+            result.enumerateObjects { asset, _, _ in
+                if asset.mediaType == .image || asset.mediaType == .video {
+                    assets.append(asset)
+                }
+            }
+            return assets
+
+        case .dateRange:
+            guard let start = config.startDate, let end = config.endDate else { return [] }
+            let cal = Calendar.current
+            let rangeStart = cal.startOfDay(for: min(start, end))
+            let endStart = cal.startOfDay(for: max(start, end))
+            let rangeEnd = cal.date(byAdding: DateComponents(day: 1, second: -1), to: endStart) ?? max(start, end)
+
+            let options = PHFetchOptions()
+            options.predicate = NSPredicate(
+                format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate <= %@",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue,
+                rangeStart as NSDate,
+                rangeEnd as NSDate
+            )
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+
+            let result = PHAsset.fetchAssets(with: options)
+            var assets: [PHAsset] = []
+            assets.reserveCapacity(result.count)
+            result.enumerateObjects { asset, _, _ in
+                assets.append(asset)
+            }
+            return assets
+        }
+    }
+
+    private func resolvePullAlbumCollection(config: ApplePhotosPullConfig) -> PHAssetCollection? {
+        if let id = config.sourceAlbumIdentifier, !id.isEmpty {
+            if let byID = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject {
+                return byID
+            }
+        }
+        if let title = config.sourceAlbumTitle, !title.isEmpty {
+            let options = PHFetchOptions()
+            options.predicate = NSPredicate(format: "localizedTitle == %@", title)
+            let primarySubtype: PHAssetCollectionSubtype = config.sourceAlbumIsShared ? .albumCloudShared : .albumRegular
+            if let match = PHAssetCollection.fetchAssetCollections(with: .album, subtype: primarySubtype, options: options).firstObject {
+                return match
+            }
+            let fallbackSubtype: PHAssetCollectionSubtype = config.sourceAlbumIsShared ? .albumRegular : .albumCloudShared
+            return PHAssetCollection.fetchAssetCollections(with: .album, subtype: fallbackSubtype, options: options).firstObject
+        }
+        return nil
+    }
+
+    private nonisolated static func selectPrimaryResource(for asset: PHAsset) -> PHAssetResource? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        switch asset.mediaType {
+        case .video:
+            return resources.first { $0.type == .fullSizeVideo }
+                ?? resources.first { $0.type == .video }
+                ?? resources.first
+        case .image:
+            return resources.first { $0.type == .fullSizePhoto }
+                ?? resources.first { $0.type == .photo }
+                ?? resources.first { $0.type == .alternatePhoto }
+                ?? resources.first
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static func exportResourceToTripFolder(
+        resource: PHAssetResource,
+        assetCreationDate: Date?,
+        targetFolderURL: URL
+    ) async throws -> (relativePath: String, importKey: String) {
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MemoryBoxPhotosPull-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        let rawFilename = resource.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = rawFilename.isEmpty ? "\(UUID().uuidString).jpg" : rawFilename
+        let tempURL = stagingDir.appendingPathComponent(filename, isDirectory: false)
+
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: options) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard fileSize > 0 else {
+            throw NSError(
+                domain: "MemoryBox.ApplePhotos",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Heruntergeladene Datei ist leer."]
+            )
+        }
+
+        let kind = MediaKind.detect(from: filename) ?? (resource.type == .video || resource.type == .fullSizeVideo ? .video : .photo)
+        let meta = await MetadataService.extractMetadata(for: tempURL, kind: kind)
+        let captureDate = assetCreationDate ?? meta.captureDate ?? Date()
+        let dayFolderName = DateFormatters.dayKey(from: captureDate)
+        let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
+
+        let finalFilename: String = try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            try fm.createDirectory(at: dayFolderURL, withIntermediateDirectories: true)
+
+            let destURL = Self.uniqueDestinationURL(in: dayFolderURL, filename: filename, expectedSize: fileSize)
+            if fm.fileExists(atPath: destURL.path) {
+                return destURL.lastPathComponent
+            }
+
+            try fm.moveItem(at: tempURL, to: destURL)
+            try? fm.setAttributes(
+                [.creationDate: captureDate, .modificationDate: captureDate],
+                ofItemAtPath: destURL.path
+            )
+            return destURL.lastPathComponent
+        }.value
+
+        let relativePath = "\(dayFolderName)/\(finalFilename)"
+        let importKey = ImportKeyBuilder.makeKey(filename: finalFilename, fileSize: fileSize, captureDate: captureDate)
+        return (relativePath, importKey)
+    }
+
+    private nonisolated static func uniqueDestinationURL(in directory: URL, filename: String, expectedSize: Int64) -> URL {
+        let fm = FileManager.default
+        let primary = directory.appendingPathComponent(filename, isDirectory: false)
+        if !fm.fileExists(atPath: primary.path) {
+            return primary
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: primary.path),
+           let size = (attrs[.size] as? NSNumber)?.int64Value,
+           size == expectedSize
+        {
+            return primary
+        }
+
+        let ns = filename as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        var index = 2
+        while true {
+            let candidateName = ext.isEmpty ? "\(stem)_\(index)" : "\(stem)_\(index).\(ext)"
+            let candidate = directory.appendingPathComponent(candidateName, isDirectory: false)
+            if !fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+            index += 1
+        }
+    }
 
     private func findOrCreateRegularAlbum(named title: String) async throws -> String {
         let options = PHFetchOptions()
@@ -355,7 +766,8 @@ final class ApplePhotosService {
     private func performSingleAssetImport(
         _ asset: PreparedPhotoAsset,
         albumLocalIdentifier: String?
-    ) async throws {
+    ) async throws -> String? {
+        var createdAssetID: String?
         try await PHPhotoLibrary.shared().performChanges {
             let creationRequest = PHAssetCreationRequest.forAsset()
             if let captureDate = asset.captureDate {
@@ -379,17 +791,20 @@ final class ApplePhotosService {
                 creationRequest.addResource(with: .video, fileURL: asset.primaryURL, options: primaryOptions)
             }
 
-            if let albumLocalIdentifier,
-               let placeholder = creationRequest.placeholderForCreatedAsset,
-               let album = PHAssetCollection.fetchAssetCollections(
-                   withLocalIdentifiers: [albumLocalIdentifier],
-                   options: nil
-               ).firstObject,
-               let albumChangeRequest = PHAssetCollectionChangeRequest(for: album)
-            {
-                albumChangeRequest.addAssets([placeholder] as NSArray)
+            if let placeholder = creationRequest.placeholderForCreatedAsset {
+                createdAssetID = placeholder.localIdentifier
+                if let albumLocalIdentifier,
+                   let album = PHAssetCollection.fetchAssetCollections(
+                       withLocalIdentifiers: [albumLocalIdentifier],
+                       options: nil
+                   ).firstObject,
+                   let albumChangeRequest = PHAssetCollectionChangeRequest(for: album)
+                {
+                    albumChangeRequest.addAssets([placeholder] as NSArray)
+                }
             }
         }
+        return createdAssetID
     }
 
     // MARK: - RAW+JPEG Pairing
@@ -518,5 +933,13 @@ final class ApplePhotosService {
         let dir = url.deletingLastPathComponent().standardizedFileURL.path.lowercased()
         let stem = url.deletingPathExtension().lastPathComponent.lowercased()
         return "\(dir)/\(stem)"
+    }
+}
+
+extension ApplePhotosService: PHPhotoLibraryChangeObserver {
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in
+            self?.handlePhotoLibraryDidChange()
+        }
     }
 }

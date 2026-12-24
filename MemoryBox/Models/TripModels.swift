@@ -1,5 +1,99 @@
 import Foundation
 
+struct SavedTrip: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    var name: String
+    var folderPath: String
+    var lastOpenedAt: Date
+
+    init(id: UUID = UUID(), name: String, folderPath: String, lastOpenedAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.folderPath = folderPath
+        self.lastOpenedAt = lastOpenedAt
+    }
+
+    var folderURL: URL {
+        URL(fileURLWithPath: folderPath, isDirectory: true)
+    }
+}
+
+enum ApplePhotosPullSourceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case disabled
+    case album
+    case dateRange
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .disabled: return "Aus"
+        case .album: return "Album / Geteiltes Album"
+        case .dateRange: return "Datumsbereich (Mediathek)"
+        }
+    }
+}
+
+struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
+    var mode: ApplePhotosPullSourceMode
+    var sourceAlbumIdentifier: String?
+    var sourceAlbumTitle: String?
+    var sourceAlbumIsShared: Bool
+    var startDate: Date?
+    var endDate: Date?
+    var autoSyncEnabled: Bool
+
+    init(
+        mode: ApplePhotosPullSourceMode = .disabled,
+        sourceAlbumIdentifier: String? = nil,
+        sourceAlbumTitle: String? = nil,
+        sourceAlbumIsShared: Bool = false,
+        startDate: Date? = nil,
+        endDate: Date? = nil,
+        autoSyncEnabled: Bool = false
+    ) {
+        self.mode = mode
+        self.sourceAlbumIdentifier = sourceAlbumIdentifier
+        self.sourceAlbumTitle = sourceAlbumTitle
+        self.sourceAlbumIsShared = sourceAlbumIsShared
+        self.startDate = startDate
+        self.endDate = endDate
+        self.autoSyncEnabled = autoSyncEnabled
+    }
+
+    var isConfigured: Bool {
+        switch mode {
+        case .disabled:
+            return false
+        case .album:
+            return (sourceAlbumIdentifier?.isEmpty == false) || (sourceAlbumTitle?.isEmpty == false)
+        case .dateRange:
+            return startDate != nil && endDate != nil
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case sourceAlbumIdentifier
+        case sourceAlbumTitle
+        case sourceAlbumIsShared
+        case startDate
+        case endDate
+        case autoSyncEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = try container.decodeIfPresent(ApplePhotosPullSourceMode.self, forKey: .mode) ?? .disabled
+        self.sourceAlbumIdentifier = try container.decodeIfPresent(String.self, forKey: .sourceAlbumIdentifier)
+        self.sourceAlbumTitle = try container.decodeIfPresent(String.self, forKey: .sourceAlbumTitle)
+        self.sourceAlbumIsShared = try container.decodeIfPresent(Bool.self, forKey: .sourceAlbumIsShared) ?? false
+        self.startDate = try container.decodeIfPresent(Date.self, forKey: .startDate)
+        self.endDate = try container.decodeIfPresent(Date.self, forKey: .endDate)
+        self.autoSyncEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoSyncEnabled) ?? false
+    }
+}
+
 enum ApplePhotosRawMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case pairRawWithJpeg
     case skipRaw
@@ -34,8 +128,12 @@ struct TripData: Codable, Sendable, Equatable {
     var importedKeys: [String]
     var ignoredKeys: [String]
     var applePhotosSyncedPaths: [String]
+    var applePhotosUploadedAssetIDs: [String]
+    var applePhotosPulledAssetIDs: [String]
     var applePhotosAlbumName: String?
     var applePhotosRawMode: ApplePhotosRawMode
+    var applePhotosPullConfig: ApplePhotosPullConfig
+    var backupFolderPath: String?
 
     init(
         version: Int = 1,
@@ -44,8 +142,12 @@ struct TripData: Codable, Sendable, Equatable {
         importedKeys: [String] = [],
         ignoredKeys: [String] = [],
         applePhotosSyncedPaths: [String] = [],
+        applePhotosUploadedAssetIDs: [String] = [],
+        applePhotosPulledAssetIDs: [String] = [],
         applePhotosAlbumName: String? = nil,
-        applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg
+        applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg,
+        applePhotosPullConfig: ApplePhotosPullConfig = ApplePhotosPullConfig(),
+        backupFolderPath: String? = nil
     ) {
         self.version = version
         self.days = days
@@ -53,8 +155,12 @@ struct TripData: Codable, Sendable, Equatable {
         self.importedKeys = importedKeys
         self.ignoredKeys = ignoredKeys
         self.applePhotosSyncedPaths = applePhotosSyncedPaths
+        self.applePhotosUploadedAssetIDs = applePhotosUploadedAssetIDs
+        self.applePhotosPulledAssetIDs = applePhotosPulledAssetIDs
         self.applePhotosAlbumName = applePhotosAlbumName
         self.applePhotosRawMode = applePhotosRawMode
+        self.applePhotosPullConfig = applePhotosPullConfig
+        self.backupFolderPath = backupFolderPath
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -64,8 +170,12 @@ struct TripData: Codable, Sendable, Equatable {
         case importedKeys
         case ignoredKeys
         case applePhotosSyncedPaths
+        case applePhotosUploadedAssetIDs
+        case applePhotosPulledAssetIDs
         case applePhotosAlbumName
         case applePhotosRawMode
+        case applePhotosPullConfig
+        case backupFolderPath
     }
 
     init(from decoder: Decoder) throws {
@@ -76,8 +186,12 @@ struct TripData: Codable, Sendable, Equatable {
         self.importedKeys = try container.decodeIfPresent([String].self, forKey: .importedKeys) ?? []
         self.ignoredKeys = try container.decodeIfPresent([String].self, forKey: .ignoredKeys) ?? []
         self.applePhotosSyncedPaths = try container.decodeIfPresent([String].self, forKey: .applePhotosSyncedPaths) ?? []
+        self.applePhotosUploadedAssetIDs = try container.decodeIfPresent([String].self, forKey: .applePhotosUploadedAssetIDs) ?? []
+        self.applePhotosPulledAssetIDs = try container.decodeIfPresent([String].self, forKey: .applePhotosPulledAssetIDs) ?? []
         self.applePhotosAlbumName = try container.decodeIfPresent(String.self, forKey: .applePhotosAlbumName)
         self.applePhotosRawMode = try container.decodeIfPresent(ApplePhotosRawMode.self, forKey: .applePhotosRawMode) ?? .pairRawWithJpeg
+        self.applePhotosPullConfig = try container.decodeIfPresent(ApplePhotosPullConfig.self, forKey: .applePhotosPullConfig) ?? ApplePhotosPullConfig()
+        self.backupFolderPath = try container.decodeIfPresent(String.self, forKey: .backupFolderPath)
     }
 }
 
@@ -246,5 +360,6 @@ enum DaySortOrder: String, CaseIterable, Identifiable, Sendable {
 enum SidebarDestination: Hashable, Sendable {
     case timeline
     case favorites
+    case map
     case device(String)
 }

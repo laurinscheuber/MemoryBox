@@ -65,7 +65,9 @@ private struct ShareAnchorRepresentable: NSViewRepresentable {
     }
 }
 
-/// Reusable settings popover for configuring Apple Photos target album and RAW+JPEG handling.
+/// Comprehensive popover for two-way Apple Photos configuration:
+/// 1) Pulling from Apple Photos (Shared Albums, Regular Albums, or Date Range) into the local trip folder
+/// 2) Uploading from MemoryBox into Apple Photos (Target Album + RAW+JPEG mode)
 struct ApplePhotosSettingsPopover: View {
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
@@ -77,43 +79,166 @@ struct ApplePhotosSettingsPopover: View {
         tripStore.unsyncedApplePhotosItems(from: tripStore.libraryItems).count
     }
 
+    private var pullConfig: ApplePhotosPullConfig {
+        tripStore.applePhotosPullConfig
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.title3)
-                    .foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Apple Fotos")
-                        .font(.headline)
-                    Text(applePhotos.authorizationStatusLabel)
-                        .font(.caption)
-                        .foregroundStyle(applePhotos.isAuthorized ? .green : .secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                headerRow
+
+                Divider()
+
+                // SECTION 1: Apple Photos -> Local Trip Folder (Pull Sync)
+                pullFromPhotosSection
+
+                Divider()
+
+                // SECTION 2: MemoryBox -> Apple Photos (Upload)
+                uploadToPhotosSection
+            }
+            .padding(14)
+        }
+        .frame(width: 380)
+        .frame(maxHeight: 560)
+        .onAppear {
+            applePhotos.refreshAuthorizationStatus()
+            applePhotos.refreshPendingPullCount(tripStore: tripStore)
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.title3)
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Apple Fotos Sync")
+                    .font(.headline)
+                Text(applePhotos.authorizationStatusLabel)
+                    .font(.caption)
+                    .foregroundStyle(applePhotos.isAuthorized ? .green : .secondary)
+            }
+            Spacer()
+            if !applePhotos.isAuthorized {
+                Button(applePhotos.authorizationStatus == .notDetermined ? "Erlauben" : "Einstellungen") {
+                    if applePhotos.authorizationStatus == .notDetermined {
+                        Task { _ = await applePhotos.requestAccessIfNeeded() }
+                    } else {
+                        applePhotos.openPrivacySettings()
+                    }
                 }
-                Spacer()
-                if !applePhotos.isAuthorized {
-                    Button(applePhotos.authorizationStatus == .notDetermined ? "Erlauben" : "Einstellungen") {
-                        if applePhotos.authorizationStatus == .notDetermined {
-                            Task { _ = await applePhotos.requestAccessIfNeeded() }
-                        } else {
-                            applePhotos.openPrivacySettings()
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button {
+                    applePhotos.loadAllAlbums()
+                    applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Alben & neue Fotos neu prüfen")
+            }
+        }
+    }
+
+    // MARK: - Section 1: Pull FROM Apple Photos (inkl. Geteilte Alben!)
+
+    private var pullFromPhotosSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Aus Apple Fotos in Ordner synchronisieren", systemImage: "icloud.and.arrow.down")
+                .font(.subheadline.weight(.semibold))
+
+            Picker("Quelle", selection: pullModeBinding) {
+                ForEach(ApplePhotosPullSourceMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .labelsHidden()
+
+            if pullConfig.mode == .album {
+                Picker("Quell-Album", selection: pullAlbumBinding) {
+                    Text("Album auswählen…").tag("")
+
+                    if !applePhotos.sharedAlbumOptions.isEmpty {
+                        Section("Geteilte Alben") {
+                            ForEach(applePhotos.sharedAlbumOptions) { album in
+                                Label(album.title, systemImage: "person.2.fill").tag(album.id)
+                            }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+
+                    if !applePhotos.regularAlbumOptions.isEmpty {
+                        Section("Eigene Alben") {
+                            ForEach(applePhotos.regularAlbumOptions) { album in
+                                Text(album.title).tag(album.id)
+                            }
+                        }
+                    }
+                }
+                .labelsHidden()
+
+                if applePhotos.sharedAlbumOptions.isEmpty && applePhotos.regularAlbumOptions.isEmpty && applePhotos.isAuthorized {
+                    Text("Keine Alben gefunden. Prüfe in Apple Fotos, ob iCloud-Alben aktiviert sind.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if pullConfig.mode == .dateRange {
+                HStack(spacing: 10) {
+                    DatePicker("Von", selection: pullStartDateBinding, displayedComponents: .date)
+                        .font(.caption)
+                    DatePicker("Bis", selection: pullEndDateBinding, displayedComponents: .date)
+                        .font(.caption)
                 }
             }
 
-            Divider()
+            if pullConfig.mode != .disabled {
+                Toggle("Automatisch synchronisieren (live & beim Start)", isOn: autoSyncBinding)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
 
-            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    applePhotos.startPullFromApplePhotos(tripStore: tripStore, silent: false)
+                } label: {
+                    let count = applePhotos.pendingPullCount
+                    Label(
+                        count > 0
+                            ? "\(count) neue aus Apple Fotos in Ordner holen"
+                            : "Jetzt aus Apple Fotos synchronisieren",
+                        systemImage: "arrow.down.to.line"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(!pullConfig.isConfigured || tripStore.targetFolderURL == nil || applePhotos.isBusy)
+
+                Text("Originale werden nach YYYY-MM-DD/ gespeichert. Bereits über MemoryBox hochgeladene Nikon-/DJI-Fotos werden automatisch übersprungen (keine Duplikate).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Section 2: Upload TO Apple Photos
+
+    private var uploadToPhotosSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Von MemoryBox in Apple Fotos hochladen", systemImage: "icloud.and.arrow.up")
+                .font(.subheadline.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Ziel-Album in Apple Fotos")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Picker("Ziel-Album", selection: albumSelectionBinding) {
+                Picker("Ziel-Album", selection: uploadAlbumBinding) {
                     Text("Nur Mediathek (kein Album)").tag("")
-                    if let defaultName = tripStore.targetFolderURL?.lastPathComponent,
+                    if let defaultName = tripStore.activeTrip?.name ?? tripStore.targetFolderURL?.lastPathComponent,
                        !defaultName.isEmpty,
                        !applePhotos.availableAlbums.contains(defaultName)
                     {
@@ -143,9 +268,9 @@ struct ApplePhotosSettingsPopover: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Umgang mit RAW-Dateien (NEF / DNG)")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
 
                 Picker("RAW-Modus", selection: rawModeBinding) {
@@ -156,28 +281,21 @@ struct ApplePhotosSettingsPopover: View {
                 .labelsHidden()
             }
 
-            Text("Hinweis zu Geteilten Alben: Apple erlaubt Drittanbieter-Apps keinen stillen Direkt-Upload in Geteilte Alben. Nutze nach dem Import einfach den Teilen-Button («Geteilte Alben») pro Tag oder im Import-Bericht.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
             if showBulkUploadAction && tripStore.targetFolderURL != nil {
-                Divider()
-
                 HStack(spacing: 8) {
                     Button {
                         applePhotos.startLibraryUpload(items: tripStore.libraryItems, tripStore: tripStore)
                     } label: {
                         Label(
                             unsyncedCount > 0
-                                ? "\(unsyncedCount) neue Medien hochladen"
-                                : "Alle Medien bereits in Fotos",
+                                ? "\(unsyncedCount) lokale Medien hochladen"
+                                : "Alle lokalen Medien in Fotos",
                             systemImage: unsyncedCount > 0 ? "icloud.and.arrow.up" : "checkmark.circle"
                         )
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(unsyncedCount == 0 || applePhotos.isUploading)
+                    .buttonStyle(.bordered)
+                    .disabled(unsyncedCount == 0 || applePhotos.isBusy)
 
                     Button {
                         applePhotos.openApplePhotosApp()
@@ -189,14 +307,93 @@ struct ApplePhotosSettingsPopover: View {
                 }
             }
         }
-        .padding(14)
-        .frame(width: 340)
-        .onAppear {
-            applePhotos.refreshAuthorizationStatus()
-        }
     }
 
-    private var albumSelectionBinding: Binding<String> {
+    // MARK: - Bindings
+
+    private var pullModeBinding: Binding<ApplePhotosPullSourceMode> {
+        Binding(
+            get: { tripStore.applePhotosPullConfig.mode },
+            set: { newMode in
+                var config = tripStore.applePhotosPullConfig
+                config.mode = newMode
+                if newMode == .dateRange {
+                    if config.startDate == nil {
+                        config.startDate = Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date()
+                    }
+                    if config.endDate == nil {
+                        config.endDate = Date()
+                    }
+                }
+                tripStore.updateApplePhotosPullConfig(config)
+                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            }
+        )
+    }
+
+    private var pullAlbumBinding: Binding<String> {
+        Binding(
+            get: { tripStore.applePhotosPullConfig.sourceAlbumIdentifier ?? "" },
+            set: { newID in
+                var config = tripStore.applePhotosPullConfig
+                if newID.isEmpty {
+                    config.sourceAlbumIdentifier = nil
+                    config.sourceAlbumTitle = nil
+                    config.sourceAlbumIsShared = false
+                } else if let shared = applePhotos.sharedAlbumOptions.first(where: { $0.id == newID }) {
+                    config.sourceAlbumIdentifier = shared.id
+                    config.sourceAlbumTitle = shared.title
+                    config.sourceAlbumIsShared = true
+                } else if let regular = applePhotos.regularAlbumOptions.first(where: { $0.id == newID }) {
+                    config.sourceAlbumIdentifier = regular.id
+                    config.sourceAlbumTitle = regular.title
+                    config.sourceAlbumIsShared = false
+                }
+                tripStore.updateApplePhotosPullConfig(config)
+                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            }
+        )
+    }
+
+    private var pullStartDateBinding: Binding<Date> {
+        Binding(
+            get: { tripStore.applePhotosPullConfig.startDate ?? Date() },
+            set: { newDate in
+                var config = tripStore.applePhotosPullConfig
+                config.startDate = newDate
+                tripStore.updateApplePhotosPullConfig(config)
+                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            }
+        )
+    }
+
+    private var pullEndDateBinding: Binding<Date> {
+        Binding(
+            get: { tripStore.applePhotosPullConfig.endDate ?? Date() },
+            set: { newDate in
+                var config = tripStore.applePhotosPullConfig
+                config.endDate = newDate
+                tripStore.updateApplePhotosPullConfig(config)
+                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            }
+        )
+    }
+
+    private var autoSyncBinding: Binding<Bool> {
+        Binding(
+            get: { tripStore.applePhotosPullConfig.autoSyncEnabled },
+            set: { enabled in
+                var config = tripStore.applePhotosPullConfig
+                config.autoSyncEnabled = enabled
+                tripStore.updateApplePhotosPullConfig(config)
+                if enabled && config.isConfigured {
+                    applePhotos.startPullFromApplePhotos(tripStore: tripStore, silent: true)
+                }
+            }
+        )
+    }
+
+    private var uploadAlbumBinding: Binding<String> {
         Binding(
             get: { tripStore.effectiveApplePhotosAlbumName ?? "" },
             set: { tripStore.setApplePhotosAlbumName($0) }

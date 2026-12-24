@@ -6,8 +6,12 @@ import Observation
 @Observable
 final class TripStore {
     static let targetFolderDefaultsKey = "MemoryBox.targetFolderPath"
-    static let dataFilename = "trip-data.json"
+    static let savedTripsDefaultsKey = "MemoryBox.savedTrips"
+    static let activeTripIDDefaultsKey = "MemoryBox.activeTripID"
+    nonisolated static let dataFilename = "trip-data.json"
 
+    private(set) var savedTrips: [SavedTrip] = []
+    private(set) var activeTripID: UUID?
     private(set) var targetFolderURL: URL?
     private(set) var tripData: TripData = TripData()
     private(set) var libraryItems: [LibraryMediaItem] = []
@@ -18,6 +22,8 @@ final class TripStore {
     private var importedKeySet: Set<String> = []
     private var ignoredKeySet: Set<String> = []
     private var applePhotosSyncedPathSet: Set<String> = []
+    private var applePhotosUploadedAssetIDSet: Set<String> = []
+    private var applePhotosPulledAssetIDSet: Set<String> = []
     private var saveDebounceTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var terminateObserver: NSObjectProtocol?
@@ -35,8 +41,22 @@ final class TripStore {
         }
     }
 
+    var activeTrip: SavedTrip? {
+        guard let activeTripID else { return nil }
+        return savedTrips.first { $0.id == activeTripID }
+    }
+
     var targetFolderName: String {
-        targetFolderURL?.lastPathComponent ?? "Kein Zielordner gewählt"
+        activeTrip?.name ?? targetFolderURL?.lastPathComponent ?? "Keine Reise gewählt"
+    }
+
+    var backupFolderURL: URL? {
+        guard let path = tripData.backupFolderPath, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    var geotaggedItems: [LibraryMediaItem] {
+        libraryItems.filter { $0.exif.latitude != nil && $0.exif.longitude != nil }
     }
 
     var dataFileURL: URL? {
@@ -54,22 +74,49 @@ final class TripStore {
         }
     }
 
-    // MARK: - Target Folder Management
+    // MARK: - Multi-Trip & Target Folder Management
 
     func restoreSavedTargetFolder() {
-        guard let savedPath = UserDefaults.standard.string(forKey: Self.targetFolderDefaultsKey),
-              !savedPath.isEmpty
-        else { return }
+        if let data = UserDefaults.standard.data(forKey: Self.savedTripsDefaultsKey),
+           let decoded = try? JSONDecoder().decode([SavedTrip].self, from: data)
+        {
+            savedTrips = decoded
+        }
 
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: savedPath, isDirectory: &isDir), isDir.boolValue {
-            setTargetFolder(URL(fileURLWithPath: savedPath, isDirectory: true), persist: false)
+        // Migrate single-folder preference from v1.0 / v1.1 if needed
+        if let legacyPath = UserDefaults.standard.string(forKey: Self.targetFolderDefaultsKey),
+           !legacyPath.isEmpty
+        {
+            let standardized = URL(fileURLWithPath: legacyPath).standardizedFileURL.path
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir), isDir.boolValue {
+                if !savedTrips.contains(where: { URL(fileURLWithPath: $0.folderPath).standardizedFileURL.path == standardized }) {
+                    let migrated = SavedTrip(
+                        name: URL(fileURLWithPath: standardized).lastPathComponent,
+                        folderPath: standardized
+                    )
+                    savedTrips.insert(migrated, at: 0)
+                    persistSavedTrips()
+                }
+            }
+        }
+
+        if let activeIDStr = UserDefaults.standard.string(forKey: Self.activeTripIDDefaultsKey),
+           let activeUUID = UUID(uuidString: activeIDStr),
+           let trip = savedTrips.first(where: { $0.id == activeUUID })
+        {
+            selectTrip(trip)
+            return
+        }
+
+        if let firstValid = savedTrips.first(where: { isValidDirectory(path: $0.folderPath) }) {
+            selectTrip(firstValid)
         }
     }
 
     func chooseTargetFolder() {
         let panel = NSOpenPanel()
-        panel.title = "Zielordner für Reise wählen"
+        panel.title = "Bestehenden Reiseordner hinzufügen"
         panel.message = "Wähle einen lokalen Projektordner (z. B. «Südafrika 2026»), in dem Fotos, Videos und trip-data.json gespeichert werden."
         panel.prompt = "Ordner wählen"
         panel.canChooseDirectories = true
@@ -77,11 +124,86 @@ final class TripStore {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         if let current = targetFolderURL {
-            panel.directoryURL = current
+            panel.directoryURL = current.deletingLastPathComponent()
         }
 
         if panel.runModal() == .OK, let url = panel.url {
-            setTargetFolder(url, persist: true)
+            addOrActivateTripFolder(url)
+        }
+    }
+
+    func createNewTrip(name: String, in parentFolderURL: URL) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let sanitizedFolderName = trimmed.replacingOccurrences(of: "/", with: "-")
+        let tripURL = parentFolderURL.appendingPathComponent(sanitizedFolderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: tripURL, withIntermediateDirectories: true)
+        addOrActivateTripFolder(tripURL, customName: trimmed)
+    }
+
+    func addOrActivateTripFolder(_ url: URL, customName: String? = nil) {
+        let standardizedPath = url.standardizedFileURL.path
+        if let idx = savedTrips.firstIndex(where: { URL(fileURLWithPath: $0.folderPath).standardizedFileURL.path == standardizedPath }) {
+            if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                savedTrips[idx].name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            savedTrips[idx].lastOpenedAt = Date()
+            let trip = savedTrips[idx]
+            persistSavedTrips()
+            selectTrip(trip)
+            return
+        }
+
+        let displayName = customName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? customName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : url.lastPathComponent
+
+        let newTrip = SavedTrip(name: displayName, folderPath: standardizedPath, lastOpenedAt: Date())
+        savedTrips.insert(newTrip, at: 0)
+        persistSavedTrips()
+        selectTrip(newTrip)
+    }
+
+    func selectTrip(_ trip: SavedTrip) {
+        guard isValidDirectory(path: trip.folderPath) else {
+            lastSaveError = "Der Ordner «\(trip.folderPath)» ist derzeit nicht erreichbar."
+            return
+        }
+        if let idx = savedTrips.firstIndex(where: { $0.id == trip.id }) {
+            savedTrips[idx].lastOpenedAt = Date()
+        }
+        activeTripID = trip.id
+        UserDefaults.standard.set(trip.id.uuidString, forKey: Self.activeTripIDDefaultsKey)
+        persistSavedTrips()
+        setTargetFolder(trip.folderURL, persist: true)
+    }
+
+    func renameTrip(_ trip: SavedTrip, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = savedTrips.firstIndex(where: { $0.id == trip.id })
+        else { return }
+        savedTrips[idx].name = trimmed
+        persistSavedTrips()
+    }
+
+    func removeTripFromList(_ trip: SavedTrip) {
+        savedTrips.removeAll { $0.id == trip.id }
+        persistSavedTrips()
+
+        if activeTripID == trip.id {
+            if let next = savedTrips.first(where: { isValidDirectory(path: $0.folderPath) }) {
+                selectTrip(next)
+            } else {
+                flushSaveImmediately()
+                activeTripID = nil
+                targetFolderURL = nil
+                tripData = TripData()
+                libraryItems = []
+                rebuildKeySets()
+                UserDefaults.standard.removeObject(forKey: Self.activeTripIDDefaultsKey)
+                UserDefaults.standard.removeObject(forKey: Self.targetFolderDefaultsKey)
+            }
         }
     }
 
@@ -98,6 +220,41 @@ final class TripStore {
     func revealTargetFolderInFinder() {
         guard let url = targetFolderURL else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    func chooseBackupFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Backup-Ordner auf externer SSD wählen"
+        panel.message = "Wähle einen Zielordner auf einer externen Festplatte oder SSD, auf den diese Reise gespiegelt werden soll."
+        panel.prompt = "Backup-Ordner wählen"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if let current = backupFolderURL {
+            panel.directoryURL = current
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            tripData.backupFolderPath = url.standardizedFileURL.path
+            flushSaveImmediately()
+        }
+    }
+
+    func clearBackupFolder() {
+        tripData.backupFolderPath = nil
+        flushSaveImmediately()
+    }
+
+    private func persistSavedTrips() {
+        if let data = try? JSONEncoder().encode(savedTrips) {
+            UserDefaults.standard.set(data, forKey: Self.savedTripsDefaultsKey)
+        }
+    }
+
+    private func isValidDirectory(path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
 
     // MARK: - Persistence (`trip-data.json`)
@@ -162,22 +319,28 @@ final class TripStore {
         importedKeySet = Set(tripData.importedKeys)
         ignoredKeySet = Set(tripData.ignoredKeys)
         applePhotosSyncedPathSet = Set(tripData.applePhotosSyncedPaths)
+        applePhotosUploadedAssetIDSet = Set(tripData.applePhotosUploadedAssetIDs)
+        applePhotosPulledAssetIDSet = Set(tripData.applePhotosPulledAssetIDs)
     }
 
-    // MARK: - Apple Photos Sync Tracking & Preferences
+    // MARK: - Apple Photos Two-Way Sync Tracking & Preferences
 
-    /// Returns the configured Apple Photos album name, defaulting to the trip folder name when unset (`nil`).
+    /// Returns the configured Apple Photos album name, defaulting to the trip name when unset (`nil`).
     /// Returns `nil` when explicitly set to empty string (Mediathek ohne Album).
     var effectiveApplePhotosAlbumName: String? {
         if let configured = tripData.applePhotosAlbumName {
             let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
-        return targetFolderURL?.lastPathComponent
+        return activeTrip?.name ?? targetFolderURL?.lastPathComponent
     }
 
     var applePhotosRawMode: ApplePhotosRawMode {
         tripData.applePhotosRawMode
+    }
+
+    var applePhotosPullConfig: ApplePhotosPullConfig {
+        tripData.applePhotosPullConfig
     }
 
     func setApplePhotosAlbumName(_ name: String) {
@@ -193,19 +356,48 @@ final class TripStore {
         scheduleSave()
     }
 
+    func updateApplePhotosPullConfig(_ config: ApplePhotosPullConfig) {
+        guard tripData.applePhotosPullConfig != config else { return }
+        tripData.applePhotosPullConfig = config
+        flushSaveImmediately()
+    }
+
     func isSyncedToApplePhotos(relativePath: String) -> Bool {
         applePhotosSyncedPathSet.contains(relativePath)
     }
 
-    func recordApplePhotosSynced(relativePaths: [String]) {
+    func isKnownApplePhotosAsset(localIdentifier: String) -> Bool {
+        applePhotosUploadedAssetIDSet.contains(localIdentifier)
+            || applePhotosPulledAssetIDSet.contains(localIdentifier)
+    }
+
+    func recordApplePhotosSynced(relativePaths: [String], uploadedAssetIDs: [String] = []) {
         var changed = false
         for path in relativePaths {
             if applePhotosSyncedPathSet.insert(path).inserted {
                 changed = true
             }
         }
+        for assetID in uploadedAssetIDs {
+            if applePhotosUploadedAssetIDSet.insert(assetID).inserted {
+                changed = true
+            }
+        }
         guard changed else { return }
         tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+        tripData.applePhotosUploadedAssetIDs = applePhotosUploadedAssetIDSet.sorted()
+        flushSaveImmediately()
+    }
+
+    func recordApplePhotosPulled(assetID: String, relativePath: String, importKey: String) {
+        var changed = false
+        if applePhotosPulledAssetIDSet.insert(assetID).inserted { changed = true }
+        if applePhotosSyncedPathSet.insert(relativePath).inserted { changed = true }
+        if importedKeySet.insert(importKey).inserted { changed = true }
+        guard changed else { return }
+        tripData.applePhotosPulledAssetIDs = applePhotosPulledAssetIDSet.sorted()
+        tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+        tripData.importedKeys = importedKeySet.sorted()
         flushSaveImmediately()
     }
 
