@@ -10,9 +10,11 @@ struct LibraryGridItemView: View {
     let isTripCover: Bool
     let isSelectionMode: Bool
     let isSelected: Bool
+    var selectedCount: Int = 0
     let onToggleFavorite: () -> Void
     var onSetRating: ((Int) -> Void)? = nil
-    let onToggleSelection: () -> Void
+    let onToggleSelection: (Bool) -> Void
+    let onCorrectDate: (() -> Void)?
     let onSelect: () -> Void
     let onSetAsTripCover: () -> Void
 
@@ -36,13 +38,32 @@ struct LibraryGridItemView: View {
             }
         }
         .onTapGesture {
-            if isSelectionMode || NSEvent.modifierFlags.contains(.command) {
-                onToggleSelection()
+            let flags = NSEvent.modifierFlags
+            let isShift = flags.contains(.shift)
+            let isCmd = flags.contains(.command)
+            if isSelectionMode || isCmd || isShift {
+                onToggleSelection(isShift)
             } else {
                 onSelect()
             }
         }
         .contextMenu {
+            if let onCorrectDate {
+                Button {
+                    onCorrectDate()
+                } label: {
+                    let label = (isSelected && selectedCount > 1)
+                        ? "Datum für \(selectedCount) ausgewählte korrigieren…"
+                        : "Datum & Uhrzeit korrigieren…"
+                    Label(label, systemImage: "clock.arrow.2.circlepath")
+                }
+            }
+            Button {
+                onToggleSelection(false)
+            } label: {
+                Label(isSelected ? "Auswahl aufheben" : "Für Massenaktion auswählen", systemImage: isSelected ? "checkmark.circle.fill" : "checkmark.circle")
+            }
+            Divider()
             if item.mediaKind == .photo {
                 Button {
                     onSetAsTripCover()
@@ -197,11 +218,18 @@ struct LibraryGridItemView: View {
 
     private var topLeadingBadges: some View {
         HStack(spacing: 4) {
-            if isSelectionMode || isSelected {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.85), theme.accent)
-                    .shadow(color: .black.opacity(0.45), radius: 2)
+            if isSelectionMode || isSelected || isHovered {
+                Button {
+                    let isShift = NSEvent.modifierFlags.contains(.shift)
+                    onToggleSelection(isShift)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.92), isSelected ? theme.accent : .black.opacity(0.45))
+                        .shadow(color: .black.opacity(0.5), radius: 2)
+                }
+                .buttonStyle(.plain)
+                .help(isSelected ? "Auswahl aufheben" : "Auswählen (Shift-Klick für ganzen Bereich)")
             }
             if isTripCover {
                 Label("Titelbild", systemImage: "photo.artframe")

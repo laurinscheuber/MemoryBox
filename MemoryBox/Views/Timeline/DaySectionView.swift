@@ -7,9 +7,10 @@ struct DaySectionView: View {
     let applePhotos: ApplePhotosService
     let isSelectionMode: Bool
     let selectedIDs: Set<String>
-    let onToggleSelection: (LibraryMediaItem) -> Void
+    let onToggleSelection: (LibraryMediaItem, Bool) -> Void
     let onToggleSelectDay: ([LibraryMediaItem]) -> Void
     let onCorrectDayDates: (DayGroup) -> Void
+    let onCorrectItemDate: (LibraryMediaItem) -> Void
     let onSelectItem: (LibraryMediaItem) -> Void
     let onSetAsTripCover: (LibraryMediaItem) -> Void
 
@@ -76,14 +77,18 @@ struct DaySectionView: View {
                         isTripCover: tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL,
                         isSelectionMode: isSelectionMode,
                         isSelected: selectedIDs.contains(item.id),
+                        selectedCount: selectedIDs.count,
                         onToggleFavorite: {
                             tripStore.toggleFavorite(for: item.relativePath)
                         },
                         onSetRating: { newRating in
                             tripStore.setRating(newRating, for: item.relativePath)
                         },
-                        onToggleSelection: {
-                            onToggleSelection(item)
+                        onToggleSelection: { extendRange in
+                            onToggleSelection(item, extendRange)
+                        },
+                        onCorrectDate: {
+                            onCorrectItemDate(item)
                         },
                         onSelect: {
                             onSelectItem(item)

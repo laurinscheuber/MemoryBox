@@ -13,7 +13,9 @@ struct BulkDateEditSheetView: View {
     let tripStore: TripStore
     let dateCorrectionService: DateCorrectionService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.memoryBoxTheme) private var theme
 
+    @State private var includedItemIDs: Set<String> = []
     @State private var selectedCameraScope: String = ""
     @State private var mode: DateCorrectionMode = .shiftByReference
     @State private var referenceItemID: String = ""
@@ -31,7 +33,7 @@ struct BulkDateEditSheetView: View {
         return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    private var targetItems: [LibraryMediaItem] {
+    private var scopeItems: [LibraryMediaItem] {
         let filtered: [LibraryMediaItem]
         if selectedCameraScope.isEmpty {
             filtered = request.items
@@ -46,8 +48,26 @@ struct BulkDateEditSheetView: View {
         }
     }
 
+    private var targetItems: [LibraryMediaItem] {
+        scopeItems.filter { includedItemIDs.contains($0.id) }
+    }
+
     private var referenceItem: LibraryMediaItem? {
         targetItems.first { $0.id == referenceItemID } ?? targetItems.first
+    }
+
+    /// Other days already in the trip — handy 1-click presets when a camera's year/date was completely off.
+    private var tripDayQuickPresets: [(dayKey: String, date: Date, label: String)] {
+        let selectedDayKeys = Set(targetItems.map(\.dayKey))
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "de_CH")
+        formatter.dateFormat = "d. MMM yyyy"
+
+        return tripStore.chronologicalDayGroups.compactMap { group in
+            guard let date = group.date, !selectedDayKeys.contains(group.dayKey) else { return nil }
+            return (group.dayKey, date, formatter.string(from: date))
+        }
     }
 
     private var computedDeltaSeconds: TimeInterval {
@@ -73,16 +93,18 @@ struct BulkDateEditSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             headerSection
 
-            Divider()
+            Divider().overlay(theme.border)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if request.allowCameraScopeFilter && camerasInRequest.count > 1 {
                         cameraFilterSection
                     }
+
+                    selectableThumbnailStrip
 
                     modeSection
 
@@ -93,27 +115,36 @@ struct BulkDateEditSheetView: View {
                 .padding(.trailing, 4)
             }
 
-            Divider()
+            Divider().overlay(theme.border)
 
             footerButtons
         }
         .padding(20)
-        .frame(width: 600, height: 640)
+        .frame(width: 650, height: 700)
+        .background(theme.canvasBackground)
         .onAppear {
-            if let first = targetItems.first {
+            includedItemIDs = Set(request.items.map(\.id))
+            if let first = scopeItems.first {
                 referenceItemID = first.id
-                correctedReferenceDate = Date()
-                fixedBaseDate = Date()
+                // Suggest the most recent other trip day (keeping original hour/minute) or today
+                if let suggestedDay = tripDayQuickPresets.first?.date {
+                    correctedReferenceDate = combine(dayDate: suggestedDay, keepingTimeOf: first.captureDate)
+                    fixedBaseDate = correctedReferenceDate
+                } else {
+                    correctedReferenceDate = Date()
+                    fixedBaseDate = Date()
+                }
             }
         }
         .onChange(of: selectedCameraScope) { _, _ in
+            includedItemIDs = Set(scopeItems.map(\.id))
             if let first = targetItems.first {
                 referenceItemID = first.id
             }
         }
         .task(id: referenceItem?.id) {
             if let ref = referenceItem {
-                referenceThumbnail = await ThumbnailService.shared.loadThumbnail(for: ref.url, kind: ref.mediaKind, maxPixelSize: 180)
+                referenceThumbnail = await ThumbnailService.shared.loadThumbnail(for: ref.url, kind: ref.mediaKind, maxPixelSize: 220)
             } else {
                 referenceThumbnail = nil
             }
@@ -124,20 +155,84 @@ struct BulkDateEditSheetView: View {
 
     private var headerSection: some View {
         HStack(spacing: 12) {
-            Image(systemName: "clock.arrow.2.circlepath")
-                .font(.system(size: 30))
-                .foregroundStyle(.tint)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(theme.accent)
+                    .frame(width: 38, height: 38)
+                Image(systemName: "clock.arrow.2.circlepath")
+                    .font(.title3)
+                    .foregroundStyle(theme.onAccent)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Datum & Uhrzeit korrigieren")
-                    .font(.title3.weight(.semibold))
-                Text("\(request.title) · \(targetItems.count) \(targetItems.count == 1 ? "Datei" : "Dateien") ausgewählt")
+                    .font(theme.sectionTitleFont(size: 18))
+                Text("\(request.title) · \(targetItems.count) von \(scopeItems.count) \(scopeItems.count == 1 ? "Datei" : "Dateien") aktiv")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
         }
+    }
+
+    // MARK: - Interactive Selected Images Strip
+
+    private var selectableThumbnailStrip: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Ausgewählte Bilder (\(targetItems.count)/\(scopeItems.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Alle") {
+                    includedItemIDs = Set(scopeItems.map(\.id))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(targetItems.count == scopeItems.count)
+
+                Button("Keine") {
+                    includedItemIDs.removeAll()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(targetItems.isEmpty)
+            }
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 8) {
+                    ForEach(scopeItems.prefix(120)) { item in
+                        let isIncluded = includedItemIDs.contains(item.id)
+                        let isRef = referenceItem?.id == item.id
+                        BulkDateThumbTile(
+                            item: item,
+                            isIncluded: isIncluded,
+                            isReference: isRef,
+                            accent: theme.accent,
+                            onToggleInclude: {
+                                if isIncluded {
+                                    includedItemIDs.remove(item.id)
+                                } else {
+                                    includedItemIDs.insert(item.id)
+                                }
+                            },
+                            onSetReference: {
+                                includedItemIDs.insert(item.id)
+                                referenceItemID = item.id
+                            }
+                        )
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+        }
+        .padding(10)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 1)
+        )
     }
 
     // MARK: - Optional Camera Filter
@@ -181,23 +276,23 @@ struct BulkDateEditSheetView: View {
             }
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 1)
         )
     }
 
     private var referenceShiftControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Wähle ein Referenzfoto und gib dessen tatsächliches Datum & Uhrzeit ein. Alle anderen Dateien werden exakt um dieselbe Differenz verschoben.")
+            Text("Wähle ein Referenzfoto und gib dessen tatsächliches Datum & Uhrzeit ein. Alle markierten Dateien werden exakt um dieselbe Differenz verschoben.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             if let ref = referenceItem {
                 HStack(spacing: 12) {
                     ZStack {
-                        Color(nsColor: .quaternaryLabelColor).opacity(0.15)
+                        theme.inputBackground
                         if let referenceThumbnail {
                             Image(nsImage: referenceThumbnail)
                                 .resizable()
@@ -207,8 +302,8 @@ struct BulkDateEditSheetView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(width: 64, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(width: 68, height: 50)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 4) {
                         Picker("Referenzfoto", selection: $referenceItemID) {
@@ -245,15 +340,34 @@ struct BulkDateEditSheetView: View {
                 .controlSize(.small)
             }
 
+            if !tripDayQuickPresets.isEmpty, let ref = referenceItem {
+                HStack(spacing: 6) {
+                    Text("Auf Reisetag legen:")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(tripDayQuickPresets.prefix(8), id: \.dayKey) { preset in
+                                Button(preset.label) {
+                                    correctedReferenceDate = combine(dayDate: preset.date, keepingTimeOf: ref.captureDate)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right")
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(theme.accent)
                 Text("Berechnete Verschiebung: \(DateCorrectionService.formatTimeOffset(computedDeltaSeconds))")
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.accentColor.opacity(0.1), in: Capsule())
+            .background(theme.subtleAccentFill, in: Capsule())
         }
     }
 
@@ -283,13 +397,13 @@ struct BulkDateEditSheetView: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "clock.badge.checkmark")
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(theme.accent)
                 Text("Verschiebung: \(DateCorrectionService.formatTimeOffset(computedDeltaSeconds))")
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.accentColor.opacity(0.1), in: Capsule())
+            .background(theme.subtleAccentFill, in: Capsule())
         }
     }
 
@@ -309,7 +423,36 @@ struct BulkDateEditSheetView: View {
                 )
                 .labelsHidden()
             }
+
+            if !tripDayQuickPresets.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Auf Reisetag legen:")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(tripDayQuickPresets.prefix(8), id: \.dayKey) { preset in
+                                Button(preset.label) {
+                                    fixedBaseDate = combine(dayDate: preset.date, keepingTimeOf: fixedBaseDate)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func combine(dayDate: Date, keepingTimeOf timeSource: Date) -> Date {
+        let cal = Calendar(identifier: .gregorian)
+        var dayComps = cal.dateComponents([.year, .month, .day], from: dayDate)
+        let timeComps = cal.dateComponents([.hour, .minute, .second], from: timeSource)
+        dayComps.hour = timeComps.hour
+        dayComps.minute = timeComps.minute
+        dayComps.second = timeComps.second
+        return cal.date(from: dayComps) ?? dayDate
     }
 
     private func offsetStepper(title: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
@@ -356,7 +499,7 @@ struct BulkDateEditSheetView: View {
 
                         Image(systemName: "arrow.right")
                             .font(.caption2)
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(theme.accent)
 
                         Text(DateFormatters.swissDateTime(from: entry.newDate))
                             .font(.caption.weight(.semibold).monospacedDigit())
@@ -374,10 +517,10 @@ struct BulkDateEditSheetView: View {
                 }
             }
             .padding(10)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.border, lineWidth: 1)
             )
         }
     }
@@ -467,5 +610,72 @@ struct BulkDateEditSheetView: View {
             tripStore: tripStore
         )
         dismiss()
+    }
+}
+
+private struct BulkDateThumbTile: View {
+    let item: LibraryMediaItem
+    let isIncluded: Bool
+    let isReference: Bool
+    let accent: Color
+    let onToggleInclude: () -> Void
+    let onSetReference: () -> Void
+
+    @State private var thumb: NSImage?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ZStack {
+                Color.secondary.opacity(0.15)
+                if let thumb {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 74, height: 56)
+                        .clipped()
+                }
+            }
+            .frame(width: 74, height: 56)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(isIncluded ? 1.0 : 0.35)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(isReference ? accent : (isIncluded ? accent.opacity(0.55) : .clear), lineWidth: isReference ? 2.4 : 1.2)
+            )
+            .onTapGesture {
+                onToggleInclude()
+            }
+            .contextMenu {
+                Button("Als Referenzfoto verwenden") {
+                    onSetReference()
+                }
+                Button(isIncluded ? "Abwählen" : "Auswählen") {
+                    onToggleInclude()
+                }
+            }
+
+            Button(action: onToggleInclude) {
+                Image(systemName: isIncluded ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white, isIncluded ? accent : .black.opacity(0.5))
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if isReference {
+                Text("REF")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(accent, in: Capsule())
+                    .padding(3)
+            }
+        }
+        .help("\(item.filename) · Klicken zum An-/Abwählen (Rechtsklick = Referenzfoto)")
+        .task(id: item.id) {
+            thumb = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind, maxPixelSize: 180)
+        }
     }
 }
