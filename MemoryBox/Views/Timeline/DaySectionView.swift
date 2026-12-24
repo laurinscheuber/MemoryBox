@@ -8,6 +8,7 @@ struct DaySectionView: View {
     let selectedIDs: Set<String>
     let onToggleSelection: (LibraryMediaItem) -> Void
     let onToggleSelectDay: ([LibraryMediaItem]) -> Void
+    let onCorrectDayDates: (DayGroup) -> Void
     let onSelectItem: (LibraryMediaItem) -> Void
 
     @State private var isLookingUpGPS: Bool = false
@@ -132,6 +133,16 @@ struct DaySectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Medien dieses Tages über macOS teilen (z. B. «Geteilte Alben»)")
+
+                Button {
+                    onCorrectDayDates(dayGroup)
+                } label: {
+                    Image(systemName: "clock.arrow.2.circlepath")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Datum & Uhrzeit aller Medien dieses Tages korrigieren")
             }
 
             HStack(spacing: 12) {

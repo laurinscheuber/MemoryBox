@@ -25,7 +25,7 @@ final class IngestViewModel {
             UserDefaults.standard.set(autoAdvanceOnCull, forKey: Self.autoAdvanceDefaultsKey)
         }
     }
-    var timezoneOffsetHours: Int = 0
+    var cameraClockOffsetSeconds: TimeInterval = 0
     var selectedItemID: String?
     var lightboxItemID: String?
     var isCompareMode: Bool = false
@@ -317,7 +317,7 @@ final class IngestViewModel {
         isExecuting = true
         let deleteAfterVerify = deleteImportedAfterVerify
         let shouldUploadToApplePhotos = alsoImportToApplePhotos
-        let tzOffset = timezoneOffsetHours
+        let clockOffset = cameraClockOffsetSeconds
         activeApplePhotosService = applePhotos
 
         executionTask = Task { [weak self] in
@@ -326,7 +326,7 @@ final class IngestViewModel {
                 itemsToImport: itemsToImport,
                 newlyIgnoredItems: newlyIgnored,
                 targetFolderURL: targetFolderURL,
-                timezoneOffsetHours: tzOffset,
+                cameraClockOffsetSeconds: clockOffset,
                 deviceMonitor: deviceMonitor,
                 tripStore: tripStore
             ) { progress in

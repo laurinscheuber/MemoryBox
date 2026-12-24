@@ -61,7 +61,7 @@ final class IngestService {
         itemsToImport: [DeviceMediaItem],
         newlyIgnoredItems: [DeviceMediaItem],
         targetFolderURL: URL,
-        timezoneOffsetHours: Int = 0,
+        cameraClockOffsetSeconds: TimeInterval = 0,
         deviceMonitor: DeviceMonitorService,
         tripStore: TripStore,
         onProgress: @escaping @MainActor (IngestProgress) -> Void
@@ -105,7 +105,7 @@ final class IngestService {
                         item: item,
                         sourceURL: sourceURL,
                         targetFolderURL: targetFolderURL,
-                        timezoneOffsetHours: timezoneOffsetHours,
+                        clockOffsetSeconds: cameraClockOffsetSeconds,
                         onVerifying: {
                             onProgress(
                                 IngestProgress(
@@ -123,7 +123,7 @@ final class IngestService {
                         cameraFile: cameraFile,
                         stagingRoot: stagingRoot,
                         targetFolderURL: targetFolderURL,
-                        timezoneOffsetHours: timezoneOffsetHours,
+                        clockOffsetSeconds: cameraClockOffsetSeconds,
                         onVerifying: {
                             onProgress(
                                 IngestProgress(
@@ -137,6 +137,23 @@ final class IngestService {
                     )
                 } else {
                     throw IngestError.missingSource(item.filename)
+                }
+
+                // If the user configured a camera clock correction, apply it to the local copy (never touching camera card)
+                if abs(cameraClockOffsetSeconds) >= 1 {
+                    let rewritten = await DateCorrectionService.rewriteEmbeddedDateIfSupported(
+                        at: copiedFile.destinationURL,
+                        kind: item.mediaKind,
+                        isRaw: item.isRaw,
+                        newDate: copiedFile.captureDate
+                    )
+                    try? FileManager.default.setAttributes(
+                        [.creationDate: copiedFile.captureDate, .modificationDate: copiedFile.captureDate],
+                        ofItemAtPath: copiedFile.destinationURL.path
+                    )
+                    if !rewritten {
+                        tripStore.setCustomCaptureDate(copiedFile.captureDate, for: copiedFile.relativePath)
+                    }
                 }
 
                 verifiedItems.append(item)
@@ -210,7 +227,7 @@ final class IngestService {
         item: DeviceMediaItem,
         sourceURL: URL,
         targetFolderURL: URL,
-        timezoneOffsetHours: Int,
+        clockOffsetSeconds: TimeInterval,
         onVerifying: @escaping @MainActor () -> Void
     ) async throws -> CopiedMediaFile {
         let baseDate: Date
@@ -220,7 +237,7 @@ final class IngestService {
             let meta = await MetadataService.extractMetadata(for: sourceURL, kind: item.mediaKind)
             baseDate = meta.captureDate ?? MetadataService.fallbackFileDate(for: sourceURL) ?? Date()
         }
-        let captureDate = baseDate.addingTimeInterval(TimeInterval(timezoneOffsetHours) * 3600)
+        let captureDate = baseDate.addingTimeInterval(clockOffsetSeconds)
 
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
@@ -304,7 +321,7 @@ final class IngestService {
         cameraFile: ICCameraFile,
         stagingRoot: URL,
         targetFolderURL: URL,
-        timezoneOffsetHours: Int,
+        clockOffsetSeconds: TimeInterval,
         onVerifying: @escaping @MainActor () -> Void
     ) async throws -> CopiedMediaFile {
         if isCancelRequested || Task.isCancelled {
@@ -352,7 +369,7 @@ final class IngestService {
         // Read authoritative EXIF/QuickTime date from the downloaded file
         let metadata = await MetadataService.extractMetadata(for: downloadedURL, kind: item.mediaKind)
         let baseDate = metadata.captureDate ?? item.captureDate ?? Date()
-        let captureDate = baseDate.addingTimeInterval(TimeInterval(timezoneOffsetHours) * 3600)
+        let captureDate = baseDate.addingTimeInterval(clockOffsetSeconds)
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
 

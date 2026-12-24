@@ -9,6 +9,8 @@ struct IngestView: View {
 
     @State private var gridColumnCount: Int = 4
     @State private var showingApplePhotosPopover: Bool = false
+    @State private var showingClockOffsetPopover: Bool = false
+    @State private var clockReferenceRealDate: Date = Date()
 
     private let minTileWidth: CGFloat = 195
     private let gridSpacing: CGFloat = 14
@@ -286,6 +288,95 @@ struct IngestView: View {
         .background(.bar)
     }
 
+    private var clockReferenceItem: DeviceMediaItem? {
+        if let selectedID = viewModel.selectedItemID,
+           let group = visibleGroups.first(where: { $0.id == selectedID })
+        {
+            return group.primaryItem
+        }
+        return visibleGroups.first?.primaryItem ?? allItems.first
+    }
+
+    private var cameraClockCorrectionPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "clock.arrow.2.circlepath")
+                    .font(.title3)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Kamerazeit beim Import korrigieren")
+                        .font(.headline)
+                    Text("Korrigiert EXIF/QuickTime & Tagesordner direkt beim Kopieren.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            if let ref = clockReferenceItem, let refDate = ref.captureDate {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Referenzdatei: \(ref.filename)")
+                        .font(.caption.weight(.semibold))
+                    Text("Kamera-Uhrzeit: \(DateFormatters.swissDateTime(from: refDate))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        Text("Echte Zeit:")
+                            .font(.caption.weight(.medium))
+                        DatePicker("", selection: $clockReferenceRealDate, displayedComponents: [.date, .hourAndMinute])
+                            .labelsHidden()
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("Verschiebung berechnen") {
+                            viewModel.cameraClockOffsetSeconds = clockReferenceRealDate.timeIntervalSince(refDate)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button("Jetzt") {
+                            clockReferenceRealDate = Date()
+                            viewModel.cameraClockOffsetSeconds = clockReferenceRealDate.timeIntervalSince(refDate)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            } else {
+                Text("Keine Datei mit Aufnahmedatum als Referenz gefunden.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Text("Schnellwahl:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("-1 h") { viewModel.cameraClockOffsetSeconds -= 3600 }.controlSize(.mini)
+                Button("+1 h") { viewModel.cameraClockOffsetSeconds += 3600 }.controlSize(.mini)
+                Button("-1 Tag") { viewModel.cameraClockOffsetSeconds -= 86_400 }.controlSize(.mini)
+                Button("+1 Tag") { viewModel.cameraClockOffsetSeconds += 86_400 }.controlSize(.mini)
+                Spacer()
+                Button("Zurücksetzen") {
+                    viewModel.cameraClockOffsetSeconds = 0
+                }
+                .controlSize(.mini)
+                .disabled(abs(viewModel.cameraClockOffsetSeconds) < 1)
+            }
+            .buttonStyle(.bordered)
+
+            Text("Aktiver Versatz: \(DateCorrectionService.formatTimeOffset(viewModel.cameraClockOffsetSeconds))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(abs(viewModel.cameraClockOffsetSeconds) >= 1 ? .orange : .secondary)
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
+
     private var applePhotosAlbumBadge: String {
         if let album = tripStore.effectiveApplePhotosAlbumName, !album.isEmpty {
             return "«\(album)» · \(tripStore.applePhotosRawMode.shortLabel)"
@@ -383,14 +474,28 @@ struct IngestView: View {
                     .font(.caption)
                     .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
 
-                Picker("Zeitversatz", selection: $viewModel.timezoneOffsetHours) {
-                    ForEach(-12...12, id: \.self) { hours in
-                        Text(hours == 0 ? "Zeit: 0 h" : String(format: "Zeit: %+d h", hours)).tag(hours)
+                Button {
+                    if let refDate = clockReferenceItem?.captureDate {
+                        clockReferenceRealDate = refDate.addingTimeInterval(viewModel.cameraClockOffsetSeconds)
+                    } else {
+                        clockReferenceRealDate = Date()
                     }
+                    showingClockOffsetPopover.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.arrow.2.circlepath")
+                        Text(abs(viewModel.cameraClockOffsetSeconds) >= 1
+                            ? DateCorrectionService.formatTimeOffset(viewModel.cameraClockOffsetSeconds)
+                            : "Kamerazeit")
+                    }
+                    .font(.caption.weight(abs(viewModel.cameraClockOffsetSeconds) >= 1 ? .semibold : .regular))
                 }
-                .labelsHidden()
-                .frame(width: 112)
-                .help("Optionale Zeitzonen-Korrektur beim Import (z. B. +1 h für Südafrika-Zeit)")
+                .buttonStyle(.bordered)
+                .tint(abs(viewModel.cameraClockOffsetSeconds) >= 1 ? .orange : nil)
+                .popover(isPresented: $showingClockOffsetPopover, arrowEdge: .bottom) {
+                    cameraClockCorrectionPopover
+                }
+                .help("Kamerauhr beim Import automatisch korrigieren (Datum & Uhrzeit inkl. EXIF/QuickTime)")
 
                 Spacer()
 

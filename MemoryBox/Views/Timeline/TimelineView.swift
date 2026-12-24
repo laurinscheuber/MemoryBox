@@ -13,6 +13,8 @@ struct TimelineView: View {
     @State private var showingApplePhotosPopover: Bool = false
     @State private var isSelectionMode: Bool = false
     @State private var selectedItemIDs: Set<String> = []
+    @State private var dateCorrectionService = DateCorrectionService()
+    @State private var bulkDateRequest: BulkDateEditRequest?
 
     private var selectedLibraryItems: [LibraryMediaItem] {
         flattenedVisibleItems.filter { selectedItemIDs.contains($0.id) }
@@ -50,6 +52,10 @@ struct TimelineView: View {
                     Divider()
                     if applePhotos.isBusy, let progress = applePhotos.uploadProgress {
                         applePhotosProgressBanner(progress)
+                        Divider()
+                    }
+                    if dateCorrectionService.isRunning, let progress = dateCorrectionService.progress {
+                        dateCorrectionProgressBanner(progress)
                         Divider()
                     }
                     if isSelectionMode || !selectedItemIDs.isEmpty {
@@ -125,6 +131,27 @@ struct TimelineView: View {
             }
         } message: { report in
             Text(pullReportMessage(report))
+        }
+        .sheet(item: $bulkDateRequest) { request in
+            BulkDateEditSheetView(
+                request: request,
+                tripStore: tripStore,
+                dateCorrectionService: dateCorrectionService
+            )
+        }
+        .alert(
+            dateCorrectionReportTitle(dateCorrectionService.lastReport),
+            isPresented: Binding(
+                get: { dateCorrectionService.lastReport != nil },
+                set: { if !$0 { dateCorrectionService.lastReport = nil } }
+            ),
+            presenting: dateCorrectionService.lastReport
+        ) { _ in
+            Button("OK", role: .cancel) {
+                dateCorrectionService.lastReport = nil
+            }
+        } message: { report in
+            Text(dateCorrectionReportMessage(report))
         }
     }
 
@@ -207,6 +234,23 @@ struct TimelineView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
+
+                Button {
+                    let scopeItems = selectedLibraryItems.isEmpty ? flattenedVisibleItems : selectedLibraryItems
+                    let title = selectedLibraryItems.isEmpty
+                        ? (selectedCamera.isEmpty ? "Gefilterte Medien" : "Kamera: \(selectedCamera)")
+                        : "Ausgewählte Medien"
+                    bulkDateRequest = BulkDateEditRequest(
+                        title: title,
+                        items: scopeItems,
+                        allowCameraScopeFilter: selectedLibraryItems.isEmpty
+                    )
+                } label: {
+                    Label("Datum korrigieren", systemImage: "clock.arrow.2.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
+                .help("Datum & Uhrzeit für mehrere Fotos/Videos (z. B. nach Kamera oder Tag) korrigieren")
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -344,6 +388,13 @@ struct TimelineView: View {
                             onToggleSelectDay: { dayItems in
                                 toggleDaySelection(dayItems)
                             },
+                            onCorrectDayDates: { day in
+                                bulkDateRequest = BulkDateEditRequest(
+                                    title: day.formattedDate,
+                                    items: day.items,
+                                    allowCameraScopeFilter: true
+                                )
+                            },
                             onSelectItem: { item in
                                 lightboxItemID = item.id
                             }
@@ -401,6 +452,19 @@ struct TimelineView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(chosen.isEmpty || applePhotos.isBusy)
+
+            Button {
+                bulkDateRequest = BulkDateEditRequest(
+                    title: "Auswahl (\(chosen.count))",
+                    items: chosen,
+                    allowCameraScopeFilter: true
+                )
+            } label: {
+                Label("Datum ändern", systemImage: "clock.arrow.2.circlepath")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty || dateCorrectionService.isRunning)
 
             Button {
                 for item in chosen {
@@ -519,6 +583,61 @@ struct TimelineView: View {
         }
         if !report.errors.isEmpty {
             lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Date Correction Progress & Alerts
+
+    private func dateCorrectionProgressBanner(_ progress: DateCorrectionProgress) -> some View {
+        HStack(spacing: 14) {
+            ProgressView(value: progress.fractionCompleted)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 300)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Korrigiere Datum & Uhrzeit (\(progress.completedCount)/\(progress.totalCount))…")
+                    .font(.subheadline.weight(.medium))
+                Text(progress.currentFilename)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("Abbrechen", role: .cancel) {
+                dateCorrectionService.cancel()
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private func dateCorrectionReportTitle(_ report: DateCorrectionReport?) -> String {
+        guard let report else { return "Datum korrigiert" }
+        if report.wasCancelled { return "Datumskorrektur abgebrochen" }
+        if !report.errors.isEmpty { return "Datumskorrektur mit Hinweisen" }
+        return "Datum & Uhrzeit aktualisiert"
+    }
+
+    private func dateCorrectionReportMessage(_ report: DateCorrectionReport) -> String {
+        var lines: [String] = []
+        lines.append("Aktualisierte Dateien: \(report.updatedCount)")
+        if report.embeddedMetadataUpdatedCount > 0 {
+            lines.append("EXIF- / QuickTime-Datum verlustfrei geschrieben: \(report.embeddedMetadataUpdatedCount)")
+        }
+        if report.rawOverrideCount > 0 {
+            lines.append("RAW / Metadaten-Korrektur über Dateisystem & trip-data.json: \(report.rawOverrideCount)")
+        }
+        if report.movedFolderCount > 0 {
+            lines.append("In neue Tagesordner (YYYY-MM-DD/) verschoben: \(report.movedFolderCount)")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nFehler (\(report.errors.count)):")
             lines.append(contentsOf: report.errors.prefix(5))
         }
         return lines.joined(separator: "\n")
