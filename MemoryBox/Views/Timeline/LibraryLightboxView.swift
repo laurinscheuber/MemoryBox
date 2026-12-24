@@ -13,6 +13,11 @@ struct LibraryLightboxView: View {
 
     @State private var fullImage: NSImage?
     @State private var isLoadingPhoto: Bool = false
+    @State private var showingTrimmer: Bool = false
+    @State private var trimStart: Double = 0
+    @State private var trimEnd: Double = 0
+    @State private var isExportingTrim: Bool = false
+    @State private var trimStatusMessage: String?
 
     private var isFavorite: Bool {
         tripStore.isFavorite(relativePath: item.relativePath)
@@ -104,6 +109,31 @@ struct LibraryLightboxView: View {
             .buttonStyle(.plain)
             .help("Favorit umschalten (F)")
 
+            if item.mediaKind == .video, let duration = item.exif.duration, duration > 1.0 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showingTrimmer.toggle()
+                        if showingTrimmer {
+                            trimStart = 0
+                            trimEnd = duration
+                            trimStatusMessage = nil
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "scissors")
+                        Text("Kürzen")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(showingTrimmer ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Video verlustfrei als gekürzte Kopie speichern")
+            }
+
             let syncedToPhotos = tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
             Button {
                 applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
@@ -165,9 +195,16 @@ struct LibraryLightboxView: View {
     @ViewBuilder
     private var mediaStage: some View {
         if item.mediaKind == .video {
-            VideoPlayerView(url: item.url)
-                .padding(.horizontal, 62)
-                .padding(.vertical, 16)
+            VStack(spacing: 0) {
+                VideoPlayerView(url: item.url)
+                    .padding(.horizontal, 62)
+                    .padding(.top, 16)
+                    .padding(.bottom, showingTrimmer ? 8 : 16)
+
+                if showingTrimmer, let totalDuration = item.exif.duration, totalDuration > 1.0 {
+                    videoTrimBar(totalDuration: totalDuration)
+                }
+            }
         } else {
             if let fullImage {
                 ZoomableImageView(image: fullImage, resetID: item.id)
@@ -277,9 +314,100 @@ struct LibraryLightboxView: View {
         .disabled(disabled)
     }
 
+    private func videoTrimBar(totalDuration: Double) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    Text("Start: \(MediaKind.formatDuration(trimStart))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 78, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: { trimStart },
+                            set: { trimStart = min($0, max(0, trimEnd - 0.5)) }
+                        ),
+                        in: 0...totalDuration
+                    )
+                }
+
+                HStack(spacing: 6) {
+                    Text("Ende: \(MediaKind.formatDuration(trimEnd))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 78, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: { trimEnd },
+                            set: { trimEnd = max($0, min(totalDuration, trimStart + 0.5)) }
+                        ),
+                        in: 0...totalDuration
+                    )
+                }
+
+                Text("Clip: \(MediaKind.formatDuration(max(0, trimEnd - trimStart)))")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(width: 74)
+
+                Button {
+                    exportTrimmedClip()
+                } label: {
+                    if isExportingTrim {
+                        ProgressView()
+                            .controlSize(.small)
+                            .colorScheme(.dark)
+                    } else {
+                        Label("Kopie speichern", systemImage: "checkmark.circle.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(isExportingTrim || trimEnd <= trimStart + 0.3)
+            }
+
+            if let trimStatusMessage {
+                Text(trimStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .background(.black.opacity(0.65))
+    }
+
+    private func exportTrimmedClip() {
+        isExportingTrim = true
+        trimStatusMessage = nil
+        let start = trimStart
+        let end = trimEnd
+        let sourceURL = item.url
+        let date = item.captureDate
+
+        Task {
+            do {
+                let outputURL = try await VideoTrimService.exportTrimmedCopy(
+                    sourceURL: sourceURL,
+                    startSeconds: start,
+                    endSeconds: end,
+                    captureDate: date
+                )
+                isExportingTrim = false
+                trimStatusMessage = "Gekürzte Kopie gespeichert: \(outputURL.lastPathComponent)"
+                tripStore.scanLibrary()
+            } catch {
+                isExportingTrim = false
+                trimStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func loadMedia() async {
         fullImage = nil
         isLoadingPhoto = false
+        showingTrimmer = false
+        trimStatusMessage = nil
 
         guard item.mediaKind == .photo else { return }
         fullImage = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: .photo)

@@ -4,11 +4,26 @@ struct DaySectionView: View {
     let dayGroup: DayGroup
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
+    let isSelectionMode: Bool
+    let selectedIDs: Set<String>
+    let onToggleSelection: (LibraryMediaItem) -> Void
+    let onToggleSelectDay: ([LibraryMediaItem]) -> Void
     let onSelectItem: (LibraryMediaItem) -> Void
+
+    @State private var isLookingUpGPS: Bool = false
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 185, maximum: 245), spacing: 12)
     ]
+
+    private var firstGPSCoordinate: (lat: Double, lon: Double)? {
+        for item in dayGroup.items {
+            if let lat = item.exif.latitude, let lon = item.exif.longitude {
+                return (lat, lon)
+            }
+        }
+        return nil
+    }
 
     private var locationBinding: Binding<String> {
         Binding(
@@ -41,8 +56,13 @@ struct DaySectionView: View {
                         item: item,
                         isFavorite: tripStore.isFavorite(relativePath: item.relativePath),
                         hasNote: !tripStore.itemMetadata(for: item.relativePath).note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        isSelectionMode: isSelectionMode,
+                        isSelected: selectedIDs.contains(item.id),
                         onToggleFavorite: {
                             tripStore.toggleFavorite(for: item.relativePath)
+                        },
+                        onToggleSelection: {
+                            onToggleSelection(item)
                         },
                         onSelect: {
                             onSelectItem(item)
@@ -60,6 +80,21 @@ struct DaySectionView: View {
                     .font(.title2.weight(.semibold))
 
                 Spacer()
+
+                if isSelectionMode {
+                    let allDaySelected = !dayGroup.items.isEmpty && dayGroup.items.allSatisfy { selectedIDs.contains($0.id) }
+                    Button {
+                        onToggleSelectDay(dayGroup.items)
+                    } label: {
+                        Label(
+                            allDaySelected ? "Tag abwählen" : "Tag auswählen",
+                            systemImage: allDaySelected ? "checkmark.circle.fill" : "circle"
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
 
                 Text(dayGroup.mediaSummary)
                     .font(.caption.weight(.medium))
@@ -107,6 +142,23 @@ struct DaySectionView: View {
                     TextField("Ort (z. B. Kapstadt, Kirstenbosch)", text: locationBinding)
                         .textFieldStyle(.plain)
                         .font(.subheadline.weight(.medium))
+                    if let coords = firstGPSCoordinate {
+                        Button {
+                            lookupLocationFromGPS(lat: coords.lat, lon: coords.lon)
+                        } label: {
+                            if isLookingUpGPS {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "location.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isLookingUpGPS)
+                        .help("Ort automatisch aus GPS-Daten erkennen")
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -157,5 +209,16 @@ struct DaySectionView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 1)
         )
+    }
+
+    private func lookupLocationFromGPS(lat: Double, lon: Double) {
+        isLookingUpGPS = true
+        Task {
+            let place = await LocationLookupService.lookupPlaceName(latitude: lat, longitude: lon)
+            isLookingUpGPS = false
+            if let place, !place.isEmpty {
+                tripStore.updateDayLocation(place, for: dayGroup.dayKey)
+            }
+        }
     }
 }

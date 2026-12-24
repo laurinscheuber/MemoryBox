@@ -11,6 +11,12 @@ struct TimelineView: View {
     @State private var sortOrder: DaySortOrder = .newestFirst
     @State private var lightboxItemID: String?
     @State private var showingApplePhotosPopover: Bool = false
+    @State private var isSelectionMode: Bool = false
+    @State private var selectedItemIDs: Set<String> = []
+
+    private var selectedLibraryItems: [LibraryMediaItem] {
+        flattenedVisibleItems.filter { selectedItemIDs.contains($0.id) }
+    }
 
     private var effectiveMediaFilter: LibraryMediaFilter {
         favoritesOnlyMode ? .favorites : mediaFilter
@@ -42,8 +48,12 @@ struct TimelineView: View {
                 VStack(spacing: 0) {
                     filterToolbar
                     Divider()
-                    if applePhotos.isUploading, let progress = applePhotos.uploadProgress {
+                    if applePhotos.isBusy, let progress = applePhotos.uploadProgress {
                         applePhotosProgressBanner(progress)
+                        Divider()
+                    }
+                    if isSelectionMode || !selectedItemIDs.isEmpty {
+                        multiSelectActionBar
                         Divider()
                     }
                     timelineContent
@@ -78,6 +88,8 @@ struct TimelineView: View {
         .onChange(of: tripStore.targetFolderURL) { _, _ in
             selectedCamera = ""
             lightboxItemID = nil
+            selectedItemIDs = []
+            isSelectionMode = false
         }
         .onKeyboardCommand(enabled: lightboxItemID != nil) { command in
             handleLightboxKeyCommand(command)
@@ -99,6 +111,20 @@ struct TimelineView: View {
             }
         } message: { report in
             Text(applePhotosReportMessage(report))
+        }
+        .alert(
+            pullReportTitle(applePhotos.lastPullReport),
+            isPresented: Binding(
+                get: { applePhotos.lastPullReport != nil },
+                set: { if !$0 { applePhotos.lastPullReport = nil } }
+            ),
+            presenting: applePhotos.lastPullReport
+        ) { _ in
+            Button("OK", role: .cancel) {
+                applePhotos.lastPullReport = nil
+            }
+        } message: { report in
+            Text(pullReportMessage(report))
         }
     }
 
@@ -183,20 +209,35 @@ struct TimelineView: View {
                 )
 
                 Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isSelectionMode.toggle()
+                        if !isSelectionMode {
+                            selectedItemIDs.removeAll()
+                        }
+                    }
+                } label: {
+                    Label(isSelectionMode ? "Fertig" : "Auswählen", systemImage: isSelectionMode ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .help("Mehrfachauswahl zum gezielten Teilen oder Hochladen (oder ⌘-Klick auf Kacheln)")
+
+                Button {
                     showingApplePhotosPopover.toggle()
                 } label: {
                     let unsynced = tripStore.unsyncedApplePhotosItems(from: tripStore.libraryItems).count
+                    let pendingPull = applePhotos.pendingPullCount
+                    let badgeCount = pendingPull > 0 ? pendingPull : unsynced
                     HStack(spacing: 5) {
-                        Image(systemName: unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud")
-                            .foregroundStyle(unsynced > 0 ? Color.accentColor : Color.green)
+                        Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
+                            .foregroundStyle(badgeCount > 0 ? Color.accentColor : Color.green)
                         Text("Apple Fotos")
-                        if unsynced > 0 {
-                            Text("\(unsynced)")
+                        if badgeCount > 0 {
+                            Text("\(badgeCount)")
                                 .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(pendingPull > 0 ? Color.orange : Color.accentColor, in: Capsule())
                         }
                     }
                 }
@@ -208,7 +249,7 @@ struct TimelineView: View {
                         showBulkUploadAction: true
                     )
                 }
-                .help("Apple-Fotos-Import & Ziel-Album verwalten")
+                .help("Apple-Fotos Zwei-Wege-Sync & Ziel-Album verwalten")
 
                 Button {
                     tripStore.scanLibrary()
@@ -295,6 +336,14 @@ struct TimelineView: View {
                             dayGroup: group,
                             tripStore: tripStore,
                             applePhotos: applePhotos,
+                            isSelectionMode: isSelectionMode || !selectedItemIDs.isEmpty,
+                            selectedIDs: selectedItemIDs,
+                            onToggleSelection: { item in
+                                toggleItemSelection(item)
+                            },
+                            onToggleSelectDay: { dayItems in
+                                toggleDaySelection(dayItems)
+                            },
                             onSelectItem: { item in
                                 lightboxItemID = item.id
                             }
@@ -326,6 +375,77 @@ struct TimelineView: View {
         return "Passe die Suche oder die Filterleiste oben an."
     }
 
+    // MARK: - Multi-Select Bar
+
+    private var multiSelectActionBar: some View {
+        let chosen = selectedLibraryItems
+        return HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.tint)
+            Text(chosen.isEmpty ? "Klicke auf Kacheln zum Auswählen" : "\(chosen.count) ausgewählt")
+                .font(.subheadline.weight(.medium))
+
+            Spacer()
+
+            ShareSheetButton(items: { chosen.map(\.url) }, disabled: chosen.isEmpty) {
+                Label("In Geteiltes Album teilen…", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                applePhotos.startLibraryUpload(items: chosen, tripStore: tripStore)
+            } label: {
+                Label("In Apple Fotos", systemImage: "icloud.and.arrow.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty || applePhotos.isBusy)
+
+            Button {
+                for item in chosen {
+                    if !tripStore.isFavorite(relativePath: item.relativePath) {
+                        tripStore.toggleFavorite(for: item.relativePath)
+                    }
+                }
+            } label: {
+                Label("Favorisieren", systemImage: "star.fill")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty)
+
+            Button("Auswahl aufheben") {
+                selectedItemIDs.removeAll()
+                isSelectionMode = false
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private func toggleItemSelection(_ item: LibraryMediaItem) {
+        if selectedItemIDs.contains(item.id) {
+            selectedItemIDs.remove(item.id)
+        } else {
+            selectedItemIDs.insert(item.id)
+            isSelectionMode = true
+        }
+    }
+
+    private func toggleDaySelection(_ items: [LibraryMediaItem]) {
+        let ids = items.map(\.id)
+        let allSelected = ids.allSatisfy { selectedItemIDs.contains($0) }
+        if allSelected {
+            for id in ids { selectedItemIDs.remove(id) }
+        } else {
+            for id in ids { selectedItemIDs.insert(id) }
+        }
+    }
+
     // MARK: - Apple Photos Progress & Alerts
 
     private func applePhotosProgressBanner(_ progress: ApplePhotosSyncProgress) -> some View {
@@ -335,7 +455,7 @@ struct TimelineView: View {
                 .frame(maxWidth: 300)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Importiere in Apple Fotos (\(progress.completedCount)/\(progress.totalCount))…")
+                Text("\(progress.direction.title) (\(progress.completedCount)/\(progress.totalCount))…")
                     .font(.subheadline.weight(.medium))
                 Text(progress.currentFilename)
                     .font(.caption)
@@ -353,6 +473,27 @@ struct TimelineView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(Color.accentColor.opacity(0.08))
+    }
+
+    private func pullReportTitle(_ report: ApplePhotosPullOutcome?) -> String {
+        guard let report else { return "Apple Fotos Sync" }
+        if report.wasCancelled { return "Synchronisation abgebrochen" }
+        if !report.errors.isEmpty { return "Synchronisation mit Hinweisen" }
+        return "Aus Apple Fotos synchronisiert"
+    }
+
+    private func pullReportMessage(_ report: ApplePhotosPullOutcome) -> String {
+        var lines: [String] = []
+        if report.downloadedCount > 0 {
+            lines.append("\(report.downloadedCount) neue Fotos/Videos wurden aus Apple Fotos in deinen Reiseordner (YYYY-MM-DD/) geladen.")
+        } else if report.errors.isEmpty {
+            lines.append("Alle Fotos und Videos aus der gewählten Apple-Fotos-Quelle sind bereits in deinem Ordner vorhanden.")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func applePhotosReportTitle(_ report: ApplePhotosUploadOutcome?) -> String {

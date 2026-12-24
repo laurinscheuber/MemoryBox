@@ -5,7 +5,10 @@ struct LibraryGridItemView: View {
     let item: LibraryMediaItem
     let isFavorite: Bool
     let hasNote: Bool
+    let isSelectionMode: Bool
+    let isSelected: Bool
     let onToggleFavorite: () -> Void
+    let onToggleSelection: () -> Void
     let onSelect: () -> Void
 
     @State private var thumbnail: NSImage?
@@ -39,6 +42,12 @@ struct LibraryGridItemView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .topLeading) {
             HStack(spacing: 4) {
+                if isSelectionMode || isSelected {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.85), Color.accentColor)
+                        .shadow(color: .black.opacity(0.45), radius: 2)
+                }
                 if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
                     Text(rawBadge)
                         .font(.caption2.weight(.bold))
@@ -102,8 +111,10 @@ struct LibraryGridItemView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    isHovered ? Color.accentColor.opacity(0.8) : Color(nsColor: .separatorColor).opacity(0.45),
-                    lineWidth: isHovered ? 1.8 : 1
+                    isSelected
+                        ? Color.accentColor
+                        : (isHovered ? Color.accentColor.opacity(0.8) : Color(nsColor: .separatorColor).opacity(0.45)),
+                    lineWidth: isSelected ? 2.6 : (isHovered ? 1.8 : 1)
                 )
         )
         .shadow(color: .black.opacity(isHovered ? 0.16 : 0.06), radius: isHovered ? 5 : 2, y: 1)
@@ -112,7 +123,11 @@ struct LibraryGridItemView: View {
             isHovered = hovering
         }
         .onTapGesture {
-            onSelect()
+            if isSelectionMode || NSEvent.modifierFlags.contains(.command) {
+                onToggleSelection()
+            } else {
+                onSelect()
+            }
         }
         .task(id: item.id) {
             thumbnail = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind)
