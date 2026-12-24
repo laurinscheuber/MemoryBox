@@ -40,7 +40,8 @@ struct LibraryLightboxView: View {
     @State private var showFocusPeaking: Bool = false
     @State private var applyDLogMLut: Bool = false
 
-    // Inspector & Quick-Edit
+    // Inspector & Quick-Edit (collapsed by default so photos get 100% edge-to-edge stage)
+    @State private var showInspectorPanel: Bool = false
     @State private var inspectorTab: LightboxInspectorTab = .info
     @State private var editDraft: PhotoEditState = PhotoEditState()
     @State private var isExportingEditedCopy: Bool = false
@@ -103,7 +104,10 @@ struct LibraryLightboxView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                inspectorPanel
+                if showInspectorPanel {
+                    inspectorPanel
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
         }
         .background(Color.black.opacity(0.95))
@@ -343,6 +347,54 @@ struct LibraryLightboxView: View {
             .buttonStyle(.plain)
             .help("Im Finder anzeigen")
 
+            if item.mediaKind == .photo {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if showInspectorPanel && inspectorTab == .quickEdit {
+                            showInspectorPanel = false
+                        } else {
+                            inspectorTab = .quickEdit
+                            showInspectorPanel = true
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text("Edit")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(showInspectorPanel && inspectorTab == .quickEdit ? theme.onAccent : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(showInspectorPanel && inspectorTab == .quickEdit ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Quick-Edit & Film-Looks ein-/ausblenden (E)")
+            }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if showInspectorPanel && inspectorTab == .info {
+                        showInspectorPanel = false
+                    } else {
+                        inspectorTab = .info
+                        showInspectorPanel = true
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sidebar.right")
+                    Text("Details")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(showInspectorPanel && inspectorTab == .info ? theme.onAccent : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(showInspectorPanel && inspectorTab == .info ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Details, Notiz & EXIF-Infos ein-/ausblenden (I)")
+
             Button {
                 onClose()
             } label: {
@@ -495,7 +547,7 @@ struct LibraryLightboxView: View {
                 Text("Tastenkürzel")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("1–5 Sterne · F Favorit · Z 100%-Zoom · H Histogramm · P Fokus-Peaking · R Drehen")
+                Text("I Details · E Quick-Edit · 1–5 Sterne · F Favorit · Z 100%-Zoom · H Histogramm · P Fokus · R Drehen")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -740,6 +792,29 @@ struct LibraryLightboxView: View {
 
     private func handleLocalLightboxShortcuts(_ command: KeyCommand) -> Bool {
         switch command {
+        case .character("i"):
+            withAnimation(.easeInOut(duration: 0.18)) {
+                if showInspectorPanel && inspectorTab == .info {
+                    showInspectorPanel = false
+                } else {
+                    inspectorTab = .info
+                    showInspectorPanel = true
+                }
+            }
+            return true
+        case .character("e"):
+            if item.mediaKind == .photo {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if showInspectorPanel && inspectorTab == .quickEdit {
+                        showInspectorPanel = false
+                    } else {
+                        inspectorTab = .quickEdit
+                        showInspectorPanel = true
+                    }
+                }
+                return true
+            }
+            return false
         case .character("z"):
             if item.mediaKind == .photo {
                 isLoupe100Active.toggle()
