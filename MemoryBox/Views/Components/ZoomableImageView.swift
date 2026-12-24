@@ -4,6 +4,20 @@ import SwiftUI
 struct ZoomableImageView: View {
     let image: NSImage
     let resetID: String
+    var focusPeakingOverlay: NSImage? = nil
+    @Binding var isLoupe100Active: Bool
+
+    init(
+        image: NSImage,
+        resetID: String,
+        focusPeakingOverlay: NSImage? = nil,
+        isLoupe100Active: Binding<Bool> = .constant(false)
+    ) {
+        self.image = image
+        self.resetID = resetID
+        self.focusPeakingOverlay = focusPeakingOverlay
+        self._isLoupe100Active = isLoupe100Active
+    }
 
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
@@ -15,34 +29,74 @@ struct ZoomableImageView: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let loupeTargetScale = computeTrue100Scale(in: geometry.size)
+
             ZStack(alignment: .bottomTrailing) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(scale)
-                    .offset(offset)
-                    .gesture(magnificationGesture)
-                    .gesture(dragGesture(in: geometry.size))
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            if scale > 1.05 {
-                                resetZoom()
-                            } else {
-                                scale = 2.5
-                                lastScale = 2.5
-                            }
+                ZStack {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+
+                    if let focusPeakingOverlay {
+                        Image(nsImage: focusPeakingOverlay)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .opacity(0.88)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(magnificationGesture)
+                .gesture(dragGesture(in: geometry.size))
+                .onTapGesture(count: 2) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if scale > 1.05 {
+                            resetZoom()
+                            isLoupe100Active = false
+                        } else {
+                            scale = loupeTargetScale
+                            lastScale = loupeTargetScale
+                            isLoupe100Active = true
                         }
                     }
+                }
 
-                zoomControlsOverlay
+                zoomControlsOverlay(loupeTargetScale: loupeTargetScale)
                     .padding(14)
             }
             .clipped()
+            .onChange(of: isLoupe100Active) { _, active in
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if active {
+                        scale = loupeTargetScale
+                        lastScale = loupeTargetScale
+                    } else {
+                        resetZoom()
+                    }
+                }
+            }
         }
         .onChange(of: resetID) { _, _ in
             resetZoom()
+            isLoupe100Active = false
         }
+    }
+
+    private func computeTrue100Scale(in containerSize: CGSize) -> CGFloat {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              containerSize.width > 10, containerSize.height > 10
+        else {
+            return 2.6
+        }
+        let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let pixelW = CGFloat(cg.width) / backingScale
+        let pixelH = CGFloat(cg.height) / backingScale
+        let fitScale = min(containerSize.width / max(1, pixelW), containerSize.height / max(1, pixelH))
+        let oneToOne = fitScale > 0 ? (1.0 / fitScale) : 2.6
+        return min(maxScale, max(2.2, oneToOne))
     }
 
     private var magnificationGesture: some Gesture {
@@ -60,6 +114,7 @@ struct ZoomableImageView: View {
                 if scale <= 1.01 {
                     withAnimation(.easeOut(duration: 0.15)) {
                         resetZoom()
+                        isLoupe100Active = false
                     }
                 }
             }
@@ -83,7 +138,7 @@ struct ZoomableImageView: View {
             }
     }
 
-    private var zoomControlsOverlay: some View {
+    private func zoomControlsOverlay(loupeTargetScale: CGFloat) -> some View {
         HStack(spacing: 6) {
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
@@ -91,6 +146,7 @@ struct ZoomableImageView: View {
                     lastScale = scale
                     if scale <= 1.01 {
                         resetZoom()
+                        isLoupe100Active = false
                     }
                 }
             } label: {
@@ -102,15 +158,22 @@ struct ZoomableImageView: View {
 
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
-                    resetZoom()
+                    if scale > 1.05 {
+                        resetZoom()
+                        isLoupe100Active = false
+                    } else {
+                        scale = loupeTargetScale
+                        lastScale = loupeTargetScale
+                        isLoupe100Active = true
+                    }
                 }
             } label: {
-                Text("\(Int((scale * 100).rounded()))%")
-                    .font(.caption.monospacedDigit())
-                    .frame(minWidth: 42)
+                Text(scale > 1.05 ? "\(Int((scale * 100).rounded()))%" : "1:1 (Z)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 48)
             }
             .buttonStyle(.borderless)
-            .help("Zoom zurücksetzen")
+            .help("100 %-Fokus-Loupe umschalten (Z)")
 
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
@@ -127,7 +190,7 @@ struct ZoomableImageView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.black.opacity(0.6), in: Capsule())
+        .background(.black.opacity(0.66), in: Capsule())
     }
 
     private func resetZoom() {

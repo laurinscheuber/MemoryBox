@@ -1,6 +1,20 @@
 import AppKit
 import SwiftUI
 
+private enum LightboxInspectorTab: String, CaseIterable, Identifiable {
+    case info
+    case quickEdit
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .info: return "Details & Notiz"
+        case .quickEdit: return "Quick-Edit"
+        }
+    }
+}
+
 struct LibraryLightboxView: View {
     let item: LibraryMediaItem
     let index: Int
@@ -13,8 +27,26 @@ struct LibraryLightboxView: View {
 
     @Environment(\.memoryBoxTheme) private var theme
 
-    @State private var fullImage: NSImage?
+    @State private var rawFullImage: NSImage?
+    @State private var editedDisplayImage: NSImage?
+    @State private var focusPeakingImage: NSImage?
+    @State private var histogramData: ImageHistogramData?
+    @State private var qualityMetrics: PhotoQualityMetrics?
     @State private var isLoadingPhoto: Bool = false
+
+    // Pro Lightbox HUD toggles
+    @State private var isLoupe100Active: Bool = false
+    @State private var showHistogramHUD: Bool = false
+    @State private var showFocusPeaking: Bool = false
+    @State private var applyDLogMLut: Bool = false
+
+    // Inspector & Quick-Edit
+    @State private var inspectorTab: LightboxInspectorTab = .info
+    @State private var editDraft: PhotoEditState = PhotoEditState()
+    @State private var isExportingEditedCopy: Bool = false
+    @State private var editExportMessage: String?
+
+    // Video Trimmer
     @State private var showingTrimmer: Bool = false
     @State private var trimStart: Double = 0
     @State private var trimEnd: Double = 0
@@ -23,6 +55,16 @@ struct LibraryLightboxView: View {
 
     private var isFavorite: Bool {
         tripStore.isFavorite(relativePath: item.relativePath)
+    }
+
+    private var currentRating: Int {
+        tripStore.rating(for: item.relativePath)
+    }
+
+    private var isLikelyDJIVideo: Bool {
+        guard item.mediaKind == .video else { return false }
+        let cam = (item.exif.displayCameraName ?? "").lowercased()
+        return cam.contains("osmo") || cam.contains("dji") || item.filename.uppercased().hasPrefix("DJI_")
     }
 
     private var itemNoteBinding: Binding<String> {
@@ -46,22 +88,44 @@ struct LibraryLightboxView: View {
                         navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, action: onNext)
                     }
                     .padding(.horizontal, 14)
+
+                    if showHistogramHUD, item.mediaKind == .photo, let histogramData {
+                        VStack {
+                            HStack {
+                                HistogramHUDView(data: histogramData, quality: qualityMetrics)
+                                    .padding(16)
+                                Spacer()
+                            }
+                            Spacer()
+                        }
+                        .transition(.opacity)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 inspectorPanel
             }
         }
-        .background(Color.black.opacity(0.94))
+        .background(Color.black.opacity(0.95))
         .task(id: item.id) {
             await loadMedia()
+        }
+        .onChange(of: editDraft) { _, newEdit in
+            tripStore.updateEditState(newEdit, for: item.relativePath)
+            rerenderEditedPreview()
+        }
+        .onChange(of: showFocusPeaking) { _, enabled in
+            updateFocusPeakingOverlay(enabled: enabled)
+        }
+        .onKeyboardCommand(enabled: true) { command in
+            handleLocalLightboxShortcuts(command)
         }
     }
 
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(item.filename)
@@ -74,6 +138,19 @@ struct LibraryLightboxView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    if let quality = qualityMetrics {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(quality.isBlurry ? Color.orange : Color.green)
+                                .frame(width: 6, height: 6)
+                            Text(quality.isBlurry ? "Weich (\(quality.sharpnessPercent)%)" : "Scharf (\(quality.sharpnessPercent)%)")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(quality.isBlurry ? Color.orange.opacity(0.32) : Color.white.opacity(0.14), in: Capsule())
                     }
                 }
 
@@ -94,19 +171,97 @@ struct LibraryLightboxView: View {
 
             Spacer()
 
+            // 1-5 Star Rating selector
+            HStack(spacing: 2) {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        tripStore.setRating(currentRating == star ? 0 : star, for: item.relativePath)
+                    } label: {
+                        Image(systemName: star <= currentRating ? "star.fill" : "star")
+                            .font(.system(size: 12))
+                            .foregroundStyle(star <= currentRating ? .yellow : .white.opacity(0.45))
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(star) Sterne vergeben (Tasten 1–5, 0 löscht)")
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(.white.opacity(0.12), in: Capsule())
+
+            if item.mediaKind == .photo {
+                Button {
+                    isLoupe100Active.toggle()
+                } label: {
+                    Text("100%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("100 %-Fokus-Loupe umschalten (Z)")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showHistogramHUD.toggle()
+                    }
+                } label: {
+                    Image(systemName: "chart.bar.fill")
+                        .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Live-Belichtungshistogramm anzeigen (H)")
+
+                Button {
+                    showFocusPeaking.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "scope")
+                        Text("Fokus")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Fokus-Peaking für Schärfekontrolle umschalten (P)")
+            }
+
+            if item.mediaKind == .video {
+                Button {
+                    applyDLogMLut.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "film.stack")
+                        Text("D-Log M")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        applyDLogMLut ? theme.accent : (isLikelyDJIVideo ? Color.orange.opacity(0.28) : Color.white.opacity(0.14)),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Live Rec.709-Farbvorschau für flaches DJI D-Log-M-Material umschalten (Original bleibt unverändert)")
+            }
+
             Button {
                 tripStore.toggleFavorite(for: item.relativePath)
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isFavorite ? "star.fill" : "star")
-                        .foregroundStyle(isFavorite ? .yellow : .white)
-                    Text(isFavorite ? "Favorit" : "Favorisieren")
-                        .foregroundStyle(.white)
-                }
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.14), in: Capsule())
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(isFavorite ? .pink : .white)
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
             .help("Favorit umschalten (F)")
@@ -116,13 +271,13 @@ struct LibraryLightboxView: View {
                 Button {
                     tripStore.setTripCoverItem(item)
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: isCurrentCover ? "checkmark.circle.fill" : "photo.artframe")
-                        Text(isCurrentCover ? "Titelbild" : "Als Titelbild")
+                        Text(isCurrentCover ? "Titelbild" : "Titelbild")
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(isCurrentCover ? theme.onAccent : .white)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(isCurrentCover ? theme.accent : Color.white.opacity(0.14), in: Capsule())
                 }
@@ -141,15 +296,15 @@ struct LibraryLightboxView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "scissors")
                         Text("Kürzen")
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(showingTrimmer ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
+                    .background(showingTrimmer ? theme.accent : Color.white.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .help("Video verlustfrei als gekürzte Kopie speichern")
@@ -159,16 +314,10 @@ struct LibraryLightboxView: View {
             Button {
                 applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
-                        .foregroundStyle(syncedToPhotos ? .green : .white)
-                    Text(syncedToPhotos ? "In Fotos" : "In Fotos")
-                        .foregroundStyle(.white)
-                }
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.14), in: Capsule())
+                Image(systemName: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
+                    .foregroundStyle(syncedToPhotos ? .green : .white)
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(syncedToPhotos || applePhotos.isUploading)
@@ -177,7 +326,7 @@ struct LibraryLightboxView: View {
             ShareSheetButton(items: { [item.url] }) {
                 Image(systemName: "square.and.arrow.up")
                     .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 30, height: 30)
                     .background(.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
@@ -188,7 +337,7 @@ struct LibraryLightboxView: View {
             } label: {
                 Image(systemName: "folder")
                     .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 30, height: 30)
                     .background(.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
@@ -200,15 +349,15 @@ struct LibraryLightboxView: View {
                 Image(systemName: "xmark")
                     .font(.headline)
                     .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.16), in: Circle())
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.18), in: Circle())
             }
             .buttonStyle(.plain)
             .help("Schliessen (Esc / Leertaste)")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(.black.opacity(0.5))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .background(.black.opacity(0.55))
     }
 
     // MARK: - Media Stage
@@ -217,7 +366,7 @@ struct LibraryLightboxView: View {
     private var mediaStage: some View {
         if item.mediaKind == .video {
             VStack(spacing: 0) {
-                VideoPlayerView(url: item.url)
+                VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut)
                     .padding(.horizontal, 62)
                     .padding(.top, 16)
                     .padding(.bottom, showingTrimmer ? 8 : 16)
@@ -227,10 +376,15 @@ struct LibraryLightboxView: View {
                 }
             }
         } else {
-            if let fullImage {
-                ZoomableImageView(image: fullImage, resetID: item.id)
-                    .padding(.horizontal, 52)
-                    .padding(.vertical, 10)
+            if let displayImage = editedDisplayImage ?? rawFullImage {
+                ZoomableImageView(
+                    image: displayImage,
+                    resetID: item.id,
+                    focusPeakingOverlay: showFocusPeaking ? focusPeakingImage : nil,
+                    isLoupe100Active: $isLoupe100Active
+                )
+                .padding(.horizontal, 52)
+                .padding(.vertical, 10)
             } else if isLoadingPhoto {
                 ProgressView()
                     .controlSize(.large)
@@ -247,69 +401,252 @@ struct LibraryLightboxView: View {
         }
     }
 
-    // MARK: - Right Inspector Panel (Note + EXIF Details)
+    // MARK: - Right Inspector Panel (Details + Quick-Edit)
 
     private var inspectorPanel: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Notiz zu dieser Aufnahme", systemImage: "note.text")
-                        .font(theme.sectionTitleFont(size: 14))
-
-                    TextField("Persönliche Notiz hinzufügen…", text: itemNoteBinding, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                        .lineLimit(3...8)
-                        .padding(10)
-                        .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(theme.border, lineWidth: 1)
-                        )
+        VStack(spacing: 0) {
+            if item.mediaKind == .photo {
+                Picker("Inspector", selection: $inspectorTab) {
+                    ForEach(LightboxInspectorTab.allCases) { tab in
+                        Text(tab.label).tag(tab)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(12)
 
-                Divider()
-                    .overlay(theme.border)
+                Divider().overlay(theme.border)
+            }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("EXIF- & Datei-Details", systemImage: "info.circle")
-                        .font(theme.sectionTitleFont(size: 14))
-
-                    exifRow("Aufnahmedatum", DateFormatters.swissDateTime(from: item.captureDate))
-                    if let camera = item.exif.displayCameraName {
-                        exifRow("Kamera", camera)
-                    }
-                    if let lens = item.exif.lensModel {
-                        exifRow("Objektiv", lens)
-                    }
-                    if let exposure = item.exif.exposureSummary {
-                        exifRow("Belichtung", exposure)
-                    }
-                    if let resolution = item.exif.resolutionText {
-                        exifRow("Auflösung", resolution)
-                    }
-                    if let duration = item.exif.duration, item.mediaKind == .video {
-                        exifRow("Dauer", MediaKind.formatDuration(duration))
-                    }
-                    exifRow("Dateigrösse", MediaKind.formatFileSize(item.fileSize))
-                    if let gps = item.exif.gpsSummary {
-                        exifRow("GPS", gps)
-                    }
-                    exifRow(
-                        "Apple Fotos",
-                        tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
-                            ? "Importiert"
-                            : "Noch nicht importiert"
-                    )
-                    exifRow("Pfad", item.relativePath)
+            ScrollView {
+                if item.mediaKind == .photo && inspectorTab == .quickEdit {
+                    quickEditPanelContent
+                } else {
+                    infoAndNotePanelContent
                 }
             }
-            .padding(16)
         }
-        .frame(width: 300)
+        .frame(width: 312)
         .background(theme.cardBackground)
         .overlay(alignment: .leading) {
             Divider().overlay(theme.border)
+        }
+    }
+
+    private var infoAndNotePanelContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Notiz zu dieser Aufnahme", systemImage: "note.text")
+                    .font(theme.sectionTitleFont(size: 14))
+
+                TextField("Persönliche Notiz hinzufügen…", text: itemNoteBinding, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .lineLimit(3...8)
+                    .padding(10)
+                    .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(theme.border, lineWidth: 1)
+                    )
+            }
+
+            Divider().overlay(theme.border)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Label("EXIF- & Datei-Details", systemImage: "info.circle")
+                    .font(theme.sectionTitleFont(size: 14))
+
+                exifRow("Aufnahmedatum", DateFormatters.swissDateTime(from: item.captureDate))
+                if let camera = item.exif.displayCameraName {
+                    exifRow("Kamera", camera)
+                }
+                if let lens = item.exif.lensModel {
+                    exifRow("Objektiv", lens)
+                }
+                if let exposure = item.exif.exposureSummary {
+                    exifRow("Belichtung", exposure)
+                }
+                if let resolution = item.exif.resolutionText {
+                    exifRow("Auflösung", resolution)
+                }
+                if let duration = item.exif.duration, item.mediaKind == .video {
+                    exifRow("Dauer", MediaKind.formatDuration(duration))
+                }
+                exifRow("Dateigrösse", MediaKind.formatFileSize(item.fileSize))
+                if let gps = item.exif.gpsSummary {
+                    exifRow("GPS", gps)
+                }
+                if let quality = qualityMetrics {
+                    exifRow("Schärfe-Analyse", "\(quality.sharpnessPercent)% (\(quality.isBlurry ? "eher weich" : "scharf"))")
+                }
+                exifRow(
+                    "Apple Fotos",
+                    tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
+                        ? "Importiert"
+                        : "Noch nicht importiert"
+                )
+                exifRow("Pfad", item.relativePath)
+            }
+
+            Divider().overlay(theme.border)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Tastenkürzel")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("1–5 Sterne · F Favorit · Z 100%-Zoom · H Histogramm · P Fokus-Peaking · R Drehen")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(16)
+    }
+
+    private var quickEditPanelContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Verlustfreies Quick-Edit", systemImage: "slider.horizontal.3")
+                    .font(theme.sectionTitleFont(size: 14))
+                Text("Deine Originaldatei bleibt immer unberührt. Anpassungen gelten für Vorschau, PDF-/Web-Export & bearbeitete Kopien.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    editDraft.rotationSteps = (editDraft.rotationSteps + 1) % 4
+                } label: {
+                    Label("90° drehen", systemImage: "rotate.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    editDraft.autoEnhanced.toggle()
+                } label: {
+                    Label("Auto-Fix", systemImage: "wand.and.stars")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(editDraft.autoEnhanced ? theme.onAccent : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            editDraft.autoEnhanced ? theme.accent : theme.inputBackground,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(editDraft.autoEnhanced ? theme.accent : theme.border, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().overlay(theme.border)
+
+            VStack(alignment: .leading, spacing: 10) {
+                editSlider(
+                    title: "Horizont begradigen",
+                    valueText: String(format: "%.1f°", editDraft.straightenDegrees),
+                    value: $editDraft.straightenDegrees,
+                    range: -15...15
+                )
+
+                editSlider(
+                    title: "Belichtung (EV)",
+                    valueText: String(format: "%+.2f", editDraft.exposureEV),
+                    value: $editDraft.exposureEV,
+                    range: -1.5...1.5
+                )
+
+                editSlider(
+                    title: "Farbtemperatur (Wärme)",
+                    valueText: String(format: "%+.0f%%", editDraft.warmthShift * 100),
+                    value: $editDraft.warmthShift,
+                    range: -1.0...1.0
+                )
+            }
+
+            Divider().overlay(theme.border)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Film-Look Preset")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(FilmLookPreset.allCases) { preset in
+                        let active = editDraft.filmLook == preset
+                        Button {
+                            editDraft.filmLook = preset
+                        } label: {
+                            Text(preset.label)
+                                .font(.caption.weight(active ? .semibold : .medium))
+                                .foregroundStyle(active ? theme.onAccent : .primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(active ? theme.accent : theme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(active ? theme.accent : theme.border, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Divider().overlay(theme.border)
+
+            VStack(spacing: 8) {
+                Button {
+                    exportEditedCopyToDisk()
+                } label: {
+                    if isExportingEditedCopy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Bearbeitete JPEG-Kopie speichern", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(editDraft.isIdentity || isExportingEditedCopy)
+
+                Button("Alle Anpassungen zurücksetzen") {
+                    editDraft = PhotoEditState()
+                    editExportMessage = nil
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+                .disabled(editDraft.isIdentity)
+
+                if let editExportMessage {
+                    Text(editExportMessage)
+                        .font(.caption2)
+                        .foregroundStyle(theme.accent)
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func editSlider(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                Spacer()
+                Text(valueText)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range)
         }
     }
 
@@ -399,6 +736,83 @@ struct LibraryLightboxView: View {
         .background(.black.opacity(0.65))
     }
 
+    // MARK: - Actions & Loaders
+
+    private func handleLocalLightboxShortcuts(_ command: KeyCommand) -> Bool {
+        switch command {
+        case .character("z"):
+            if item.mediaKind == .photo {
+                isLoupe100Active.toggle()
+                return true
+            }
+            return false
+        case .character("h"):
+            if item.mediaKind == .photo {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showHistogramHUD.toggle()
+                }
+                return true
+            }
+            return false
+        case .character("p"):
+            if item.mediaKind == .photo {
+                showFocusPeaking.toggle()
+                return true
+            }
+            return false
+        case .character("r"):
+            if item.mediaKind == .photo {
+                editDraft.rotationSteps = (editDraft.rotationSteps + 1) % 4
+                return true
+            }
+            return false
+        case .character("0"):
+            tripStore.setRating(0, for: item.relativePath)
+            return true
+        case .character("1"):
+            tripStore.setRating(1, for: item.relativePath)
+            return true
+        case .character("2"):
+            tripStore.setRating(2, for: item.relativePath)
+            return true
+        case .character("3"):
+            tripStore.setRating(3, for: item.relativePath)
+            return true
+        case .character("4"):
+            tripStore.setRating(4, for: item.relativePath)
+            return true
+        case .character("5"):
+            tripStore.setRating(5, for: item.relativePath)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func exportEditedCopyToDisk() {
+        isExportingEditedCopy = true
+        editExportMessage = nil
+        let sourceURL = item.url
+        let state = editDraft
+        let dayFolder = item.url.deletingLastPathComponent()
+
+        Task {
+            do {
+                let outputURL = try await QuickEditService.exportEditedCopy(
+                    sourceURL: sourceURL,
+                    editState: state,
+                    intoDirectory: dayFolder
+                )
+                isExportingEditedCopy = false
+                editExportMessage = "Gespeichert als \(outputURL.lastPathComponent)"
+                tripStore.scanLibrary()
+            } catch {
+                isExportingEditedCopy = false
+                editExportMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func exportTrimmedClip() {
         isExportingTrim = true
         trimStatusMessage = nil
@@ -425,20 +839,83 @@ struct LibraryLightboxView: View {
         }
     }
 
+    private func rerenderEditedPreview() {
+        guard let base = rawFullImage else { return }
+        let draft = editDraft
+        if draft.isIdentity {
+            editedDisplayImage = base
+            histogramData = QualityAnalysisService.computeHistogram(for: base)
+            if showFocusPeaking { updateFocusPeakingOverlay(enabled: true) }
+            return
+        }
+        guard let baseCG = base.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        Task.detached(priority: .userInitiated) {
+            let inputNS = NSImage(cgImage: baseCG, size: NSSize(width: baseCG.width, height: baseCG.height))
+            let rendered = QuickEditService.applyEdits(draft, to: inputNS)
+            let renderedCG = rendered.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let hist = QualityAnalysisService.computeHistogram(for: rendered)
+            await MainActor.run {
+                if let renderedCG {
+                    self.editedDisplayImage = NSImage(cgImage: renderedCG, size: NSSize(width: renderedCG.width, height: renderedCG.height))
+                }
+                self.histogramData = hist
+                if self.showFocusPeaking {
+                    self.updateFocusPeakingOverlay(enabled: true)
+                }
+            }
+        }
+    }
+
+    private func updateFocusPeakingOverlay(enabled: Bool) {
+        guard enabled,
+              let target = editedDisplayImage ?? rawFullImage,
+              let targetCG = target.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else {
+            focusPeakingImage = nil
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let inputNS = NSImage(cgImage: targetCG, size: NSSize(width: targetCG.width, height: targetCG.height))
+            let overlayCG = QuickEditService.focusPeakingOverlay(for: inputNS)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            await MainActor.run {
+                if self.showFocusPeaking, let overlayCG {
+                    self.focusPeakingImage = NSImage(cgImage: overlayCG, size: NSSize(width: overlayCG.width, height: overlayCG.height))
+                }
+            }
+        }
+    }
+
     private func loadMedia() async {
-        fullImage = nil
+        rawFullImage = nil
+        editedDisplayImage = nil
+        focusPeakingImage = nil
+        histogramData = nil
+        qualityMetrics = nil
         isLoadingPhoto = false
         showingTrimmer = false
         trimStatusMessage = nil
+        editExportMessage = nil
+        isLoupe100Active = false
+        applyDLogMLut = false
+        editDraft = tripStore.editState(for: item.relativePath)
 
         guard item.mediaKind == .photo else { return }
-        fullImage = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: .photo)
+        if let thumb = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: .photo) {
+            rawFullImage = thumb
+            rerenderEditedPreview()
+        }
+
+        async let metricsTask = QualityAnalysisService.shared.analyzePhoto(at: item.url)
+
         isLoadingPhoto = true
         let highRes = await ThumbnailService.shared.loadFullPhoto(for: item.url)
+        let metrics = await metricsTask
         guard !Task.isCancelled else { return }
         isLoadingPhoto = false
+        qualityMetrics = metrics
         if let highRes {
-            fullImage = highRes
+            rawFullImage = highRes
+            rerenderEditedPreview()
         }
     }
 }

@@ -18,11 +18,20 @@ struct IngestLightboxView: View {
     let onNext: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.memoryBoxTheme) private var theme
+
     @State private var displayImage: NSImage?
     @State private var compareImage: NSImage?
+    @State private var focusPeakingImage: NSImage?
+    @State private var histogramData: ImageHistogramData?
+    @State private var qualityMetrics: PhotoQualityMetrics?
     @State private var videoURL: URL?
     @State private var isLoadingFullPreview: Bool = false
     @State private var previewError: String?
+    @State private var isLoupe100Active: Bool = false
+    @State private var showHistogramHUD: Bool = false
+    @State private var showFocusPeaking: Bool = false
+    @State private var applyDLogMLut: Bool = false
 
     private var item: DeviceMediaItem { group.primaryItem }
 
@@ -47,6 +56,18 @@ struct IngestLightboxView: View {
                     navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, action: onNext)
                 }
                 .padding(.horizontal, 16)
+
+                if showHistogramHUD, item.mediaKind == .photo, let histogramData {
+                    VStack {
+                        HStack {
+                            HistogramHUDView(data: histogramData, quality: qualityMetrics)
+                                .padding(16)
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -55,6 +76,39 @@ struct IngestLightboxView: View {
         .background(Color.black.opacity(0.94))
         .task(id: group.id) {
             await loadPreview()
+        }
+        .onChange(of: showFocusPeaking) { _, enabled in
+            guard enabled,
+                  let img = displayImage,
+                  let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            else {
+                focusPeakingImage = nil
+                return
+            }
+            Task.detached(priority: .userInitiated) {
+                let input = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                let overlayCG = QuickEditService.focusPeakingOverlay(for: input)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                await MainActor.run {
+                    if self.showFocusPeaking, let overlayCG {
+                        self.focusPeakingImage = NSImage(cgImage: overlayCG, size: NSSize(width: overlayCG.width, height: overlayCG.height))
+                    }
+                }
+            }
+        }
+        .onKeyboardCommand(enabled: true) { command in
+            switch command {
+            case .character("z"):
+                if item.mediaKind == .photo { isLoupe100Active.toggle(); return true }
+                return false
+            case .character("h"):
+                if item.mediaKind == .photo { showHistogramHUD.toggle(); return true }
+                return false
+            case .character("p"):
+                if item.mediaKind == .photo { showFocusPeaking.toggle(); return true }
+                return false
+            default:
+                return false
+            }
         }
         .task(id: "\(compareGroup?.id ?? "none")-\(isCompareMode)") {
             if isCompareMode, let compareGroup, compareGroup.primaryItem.mediaKind == .photo {
@@ -134,6 +188,75 @@ struct IngestLightboxView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(.white.opacity(0.12), in: Capsule())
+            }
+
+            if item.mediaKind == .photo {
+                if let quality = qualityMetrics {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(quality.isBlurry ? Color.orange : Color.green)
+                            .frame(width: 6, height: 6)
+                        Text(quality.isBlurry ? "Weich \(quality.sharpnessPercent)%" : "Scharf \(quality.sharpnessPercent)%")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(quality.isBlurry ? Color.orange.opacity(0.32) : Color.white.opacity(0.14), in: Capsule())
+                }
+
+                Button {
+                    isLoupe100Active.toggle()
+                } label: {
+                    Text("100%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("100 %-Fokus-Loupe (Z)")
+
+                Button {
+                    showHistogramHUD.toggle()
+                } label: {
+                    Image(systemName: "chart.bar.fill")
+                        .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Belichtungshistogramm (H)")
+
+                Button {
+                    showFocusPeaking.toggle()
+                } label: {
+                    Image(systemName: "scope")
+                        .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Fokus-Peaking (P)")
+            } else {
+                Button {
+                    applyDLogMLut.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "film.stack")
+                        Text("D-Log M")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(applyDLogMLut ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Live Rec.709-Farbvorschau für DJI D-Log-M-Videos")
             }
 
             if canCompare {
@@ -280,7 +403,7 @@ struct IngestLightboxView: View {
     private var mediaStage: some View {
         if item.mediaKind == .video {
             if let videoURL {
-                VideoPlayerView(url: videoURL)
+                VideoPlayerView(url: videoURL, applyDLogMLut: applyDLogMLut)
                     .padding(.horizontal, 64)
                     .padding(.vertical, 12)
             } else if let previewError {
@@ -311,9 +434,14 @@ struct IngestLightboxView: View {
             }
         } else {
             if let displayImage {
-                ZoomableImageView(image: displayImage, resetID: item.id)
-                    .padding(.horizontal, 56)
-                    .padding(.vertical, 8)
+                ZoomableImageView(
+                    image: displayImage,
+                    resetID: item.id,
+                    focusPeakingOverlay: showFocusPeaking ? focusPeakingImage : nil,
+                    isLoupe100Active: $isLoupe100Active
+                )
+                .padding(.horizontal, 56)
+                .padding(.vertical, 8)
             } else if let previewError {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -401,22 +529,37 @@ struct IngestLightboxView: View {
 
     private func loadPreview() async {
         displayImage = nil
+        focusPeakingImage = nil
+        histogramData = nil
+        qualityMetrics = nil
         videoURL = nil
         previewError = nil
         isLoadingFullPreview = false
+        isLoupe100Active = false
+        applyDLogMLut = false
 
         if let sourceURL = item.sourceURL {
             switch item.mediaKind {
             case .video:
                 videoURL = sourceURL
             case .photo:
-                displayImage = await ThumbnailService.shared.loadThumbnail(for: sourceURL, kind: .photo)
+                if let thumb = await ThumbnailService.shared.loadThumbnail(for: sourceURL, kind: .photo) {
+                    displayImage = thumb
+                    histogramData = QualityAnalysisService.computeHistogram(for: thumb)
+                }
+                async let metricsTask = QualityAnalysisService.shared.analyzePhoto(at: sourceURL)
                 isLoadingFullPreview = true
                 let full = await ThumbnailService.shared.loadFullPhoto(for: sourceURL)
+                let metrics = await metricsTask
                 guard !Task.isCancelled else { return }
                 isLoadingFullPreview = false
+                qualityMetrics = metrics
                 if let full {
                     displayImage = full
+                    histogramData = QualityAnalysisService.computeHistogram(for: full)
+                    if showFocusPeaking {
+                        focusPeakingImage = QuickEditService.focusPeakingOverlay(for: full)
+                    }
                 } else if displayImage == nil {
                     previewError = "Vorschau für «\(item.filename)» konnte nicht geladen werden."
                 }

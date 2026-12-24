@@ -13,6 +13,10 @@ struct IngestView: View {
     @State private var showingApplePhotosPopover: Bool = false
     @State private var showingClockOffsetPopover: Bool = false
     @State private var clockReferenceRealDate: Date = Date()
+    @State private var qualityByGroupID: [String: PhotoQualityMetrics] = [:]
+    @State private var burstByGroupID: [String: BurstInfo] = [:]
+    @State private var isAnalyzingQuality: Bool = false
+    @State private var qualityAnalysisTask: Task<Void, Never>?
 
     private let minTileWidth: CGFloat = 195
     private let gridSpacing: CGFloat = 14
@@ -185,6 +189,15 @@ struct IngestView: View {
                         if let folder = tripStore.targetFolderURL {
                             Text("·")
                             Text("Ziel: \(folder.lastPathComponent)")
+                        }
+                        if let sourceStorage = StorageInfoService.info(for: device.volumeURL) {
+                            Text("·")
+                            Text("Karte: \(sourceStorage.freeText)")
+                        }
+                        if let targetStorage = StorageInfoService.info(for: tripStore.targetFolderURL) {
+                            Text("·")
+                            Text("Mac: \(targetStorage.freeText)")
+                                .foregroundStyle(targetStorage.isLowSpace ? .orange : .secondary)
                         }
                     }
                     .font(.caption)
@@ -499,6 +512,24 @@ struct IngestView: View {
                 }
                 .help("Kamerauhr beim Import automatisch korrigieren (Datum & Uhrzeit inkl. EXIF/QuickTime)")
 
+                Button {
+                    runQualityAndBurstAnalysis()
+                } label: {
+                    HStack(spacing: 4) {
+                        if isAnalyzingQuality {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(qualityByGroupID.isEmpty ? "Schärfe & Serien" : "Geprüft (\(qualityByGroupID.count))")
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .disabled(visibleGroups.isEmpty || isAnalyzingQuality || viewModel.isExecuting)
+                .help("Analysiert lokale Fotos mit Apple Vision auf Schärfe, Verwacklungen und Serienbild-Stapel (Bestes Bild)")
+
                 Spacer()
 
                 Text("\(visibleGroups.count) angezeigt")
@@ -511,6 +542,23 @@ struct IngestView: View {
                     }
                     Button("Alle sichtbaren auf «Überspringen» setzen") {
                         viewModel.setDecisionForAllGroups(.skip, groups: visibleGroups)
+                    }
+                    if !qualityByGroupID.isEmpty {
+                        Divider()
+                        Button("Unscharfe Fotos auf «Auf Kamera löschen» setzen") {
+                            for group in visibleGroups where qualityByGroupID[group.id]?.isBlurry == true {
+                                viewModel.setDecision(.deleteFromDevice, for: group)
+                            }
+                        }
+                        if !burstByGroupID.isEmpty {
+                            Button("In Serien nur «Bestes Bild» importieren (Rest überspringen)") {
+                                for group in visibleGroups {
+                                    if let burst = burstByGroupID[group.id] {
+                                        viewModel.setDecision(burst.isBestInBurst ? .importItem : .skip, for: group)
+                                    }
+                                }
+                            }
+                        }
                     }
                     Divider()
                     Button("Alle sichtbaren auf «Auf Kamera löschen» setzen", role: .destructive) {
@@ -582,6 +630,8 @@ struct IngestView: View {
                                     group: group,
                                     decision: viewModel.decision(for: group.primaryItem, tripStore: tripStore),
                                     historyStatus: viewModel.historyStatus(for: group, tripStore: tripStore),
+                                    quality: qualityByGroupID[group.id],
+                                    burstInfo: burstByGroupID[group.id],
                                     isSelected: viewModel.selectedItemID == group.id,
                                     deviceMonitor: deviceMonitor,
                                     onSelectAndPreview: {
@@ -659,6 +709,40 @@ struct IngestView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background(color.opacity(0.12), in: Capsule())
+    }
+
+    // MARK: - Vision Sharpness & Burst Analysis
+
+    private func runQualityAndBurstAnalysis() {
+        qualityAnalysisTask?.cancel()
+        let groupsSnapshot = visibleGroups
+        isAnalyzingQuality = true
+
+        qualityAnalysisTask = Task { @MainActor in
+            var newQuality = qualityByGroupID
+            let photoGroups = groupsSnapshot.filter { $0.primaryItem.mediaKind == .photo }
+
+            for group in photoGroups {
+                if Task.isCancelled { break }
+                if newQuality[group.id] != nil { continue }
+                if let url = group.primaryItem.sourceURL {
+                    if let metrics = await QualityAnalysisService.shared.analyzePhoto(at: url) {
+                        newQuality[group.id] = metrics
+                        qualityByGroupID[group.id] = metrics
+                    }
+                } else if let camFile = deviceMonitor.cameraFile(for: group.primaryItem.id),
+                          let thumb = await ThumbnailService.shared.loadPTPThumbnail(itemID: group.primaryItem.id, cameraFile: camFile, maxPixelSize: 420),
+                          let metrics = await QualityAnalysisService.shared.analyzeImage(thumb, cacheKey: group.id)
+                {
+                    newQuality[group.id] = metrics
+                    qualityByGroupID[group.id] = metrics
+                }
+            }
+
+            let burstEntries = photoGroups.map { (id: $0.id, date: $0.primaryItem.captureDate) }
+            burstByGroupID = QualityAnalysisService.detectBursts(entries: burstEntries, qualityByID: newQuality)
+            isAnalyzingQuality = false
+        }
     }
 
     // MARK: - Keyboard Handling

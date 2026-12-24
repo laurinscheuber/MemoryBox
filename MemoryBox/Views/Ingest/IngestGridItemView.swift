@@ -5,6 +5,8 @@ struct IngestGridItemView: View {
     let group: IngestDisplayGroup
     let decision: IngestDecision
     let historyStatus: DeviceHistoryStatus
+    var quality: PhotoQualityMetrics? = nil
+    var burstInfo: BurstInfo? = nil
     let isSelected: Bool
     let deviceMonitor: DeviceMonitorService
     let onSelectAndPreview: () -> Void
@@ -75,6 +77,31 @@ struct IngestGridItemView: View {
                     .foregroundStyle(.white, decision.tintColor)
                     .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                     .padding(7)
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 4) {
+                    if let burstInfo {
+                        HStack(spacing: 3) {
+                            Image(systemName: burstInfo.isBestInBurst ? "sparkles" : "square.stack.3d.up.fill")
+                                .font(.system(size: 9))
+                            Text(burstInfo.isBestInBurst ? "Bestes (\(burstInfo.positionInBurst)/\(burstInfo.burstCount))" : "Serie \(burstInfo.positionInBurst)/\(burstInfo.burstCount)")
+                        }
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(burstInfo.isBestInBurst ? Color.green.opacity(0.88) : Color.black.opacity(0.68), in: Capsule())
+                    }
+                    if let quality, quality.isBlurry {
+                        Label("Unscharf", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.9), in: Capsule())
+                    }
+                }
+                .padding(7)
             }
             .overlay(alignment: .bottomTrailing) {
                 if item.mediaKind == .video {

@@ -4,11 +4,14 @@ import SwiftUI
 struct LibraryGridItemView: View {
     let item: LibraryMediaItem
     let isFavorite: Bool
+    var rating: Int = 0
     let hasNote: Bool
+    var hasQuickEdit: Bool = false
     let isTripCover: Bool
     let isSelectionMode: Bool
     let isSelected: Bool
     let onToggleFavorite: () -> Void
+    var onSetRating: ((Int) -> Void)? = nil
     let onToggleSelection: () -> Void
     let onSelect: () -> Void
     let onSetAsTripCover: () -> Void
@@ -51,6 +54,17 @@ struct LibraryGridItemView: View {
                 onToggleFavorite()
             } label: {
                 Label(isFavorite ? "Aus Favoriten entfernen" : "Als Favorit markieren", systemImage: isFavorite ? "star.slash" : "star.fill")
+            }
+            if let onSetRating {
+                Menu("Sterne-Bewertung") {
+                    Button("Keine Bewertung") { onSetRating(0) }
+                    Divider()
+                    ForEach(1...5, id: \.self) { stars in
+                        Button(String(repeating: "★", count: stars)) {
+                            onSetRating(stars)
+                        }
+                    }
+                }
             }
             Divider()
             Button {
@@ -205,6 +219,22 @@ struct LibraryGridItemView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4))
+            }
+            if hasQuickEdit {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption2)
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(theme.accent.opacity(0.82), in: Circle())
+                    .help("Quick-Edit aktiv")
+            }
+            if rating > 0 {
+                Text(String(repeating: "★", count: rating))
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.yellow)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.62), in: Capsule())
             }
             if hasNote {
                 Image(systemName: "text.bubble.fill")
