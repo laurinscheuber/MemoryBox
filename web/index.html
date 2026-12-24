@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>MemoryBox für macOS — Ferienfotos &amp; Videos blitzschnell sichten, importieren &amp; erleben</title>
+  <meta name="description" content="Native macOS-App für Apple Silicon: Fotos und Videos von Nikon Z fc (USB-C PTP/SD) und DJI Osmo Action 5 Pro blitzschnell aussortieren, verifiziert importieren, mit Apple Fotos synchronisieren und als Reisetagebuch erleben.">
+
+  <!-- OpenGraph / Social Sharing -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://memorybox.scheuber.dev/">
+  <meta property="og:title" content="MemoryBox für macOS">
+  <meta property="og:description" content="Ferienfotos &amp; Videos von Nikon, DJI &amp; iPhone blitzschnell sichten, aussortieren, verifiziert importieren und chronologisch als Reisetagebuch erleben.">
+  <meta property="og:image" content="https://memorybox.scheuber.dev/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="MemoryBox für macOS">
+  <meta name="twitter:description" content="Native macOS-App (Apple Silicon) für Ferienfotos, Videos, Apple Fotos Sync &amp; Reisetagebuch.">
+  <meta name="twitter:image" content="https://memorybox.scheuber.dev/assets/og-image.png">
+
+  <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Direkt zum Inhalt springen</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="MemoryBox Startseite">
+        <img src="/assets/favicon-64.png" alt="" width="30" height="30" class="brand-icon">
+        <span class="brand-name">MemoryBox</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Hauptnavigation">
+        <ul>
+          <li><a href="#features">Funktionen</a></li>
+          <li><a href="#workflow">Ablauf</a></li>
+          <li><a href="#install">Installation</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
+      </nav>
+
+      <div class="header-actions">
+        <a
+          class="btn btn-sm btn-primary"
+          data-download-link
+          href="https://github.com/laurinscheuber/MemoryBox/releases/latest/download/MemoryBox-v1.3.1.zip"
+        >
+          <span>Download</span>
+          <span class="version-chip" data-version-label>v1.3.1</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- Hero -->
+    <section id="top" class="hero">
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-icon-wrap">
+          <img
+            src="/assets/icon-512.png"
+            srcset="/assets/icon-256.png 256w, /assets/icon-512.png 512w"
+            sizes="148px"
+            alt="MemoryBox macOS App-Icon: Durchscheinende Erinnerungsbox mit Tafelberg-Sonnenuntergang"
+            width="148"
+            height="148"
+            fetchpriority="high"
+            class="hero-icon"
+          >
+        </div>
+
+        <p class="eyebrow">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Native SwiftUI-App für macOS 14+ · Apple Silicon</span>
+        </p>
+
+        <h1>Ferienfotos abends in Minuten aussortiert.</h1>
+
+        <p class="hero-subtitle">
+          MemoryBox verbindet deine <strong>Nikon Z fc</strong> (USB-C / SD), <strong>DJI Osmo Action 5 Pro</strong> und <strong>Apple Fotos</strong> in einem ruhigen, rasend schnellen macOS-Workflow — mit verifiziertem Import, Zwei-Wege-Sync, Reisekarte und lokalem Reisetagebuch.
+        </p>
+
+        <div class="hero-cta">
+          <a
+            class="btn btn-lg btn-primary"
+            data-download-link
+            href="https://github.com/laurinscheuber/MemoryBox/releases/latest/download/MemoryBox-v1.3.1.zip"
+          >
+            <svg class="icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path d="M10.75 2.75a.75.75 0 0 0-1.5 0v8.614L6.295 8.235a.75.75 0 1 0-1.09 1.03l4.25 4.5a.75.75 0 0 0 1.09 0l4.25-4.5a.75.75 0 0 0-1.09-1.03l-2.955 3.129V2.75Z" />
+              <path d="M3.5 12.75a.75.75 0 0 0-1.5 0v2.5A2.75 2.75 0 0 0 4.75 18h10.5A2.75 2.75 0 0 0 18 15.25v-2.5a.75.75 0 0 0-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5Z" />
+            </svg>
+            <span>MemoryBox für macOS laden</span>
+          </a>
+
+          <button type="button" class="btn btn-lg btn-secondary" id="open-changelog-btn">
+            <span>Was ist neu?</span>
+          </button>
+
+          <a
+            class="btn btn-lg btn-ghost"
+            href="https://github.com/laurinscheuber/MemoryBox"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>GitHub</span>
+          </a>
+        </div>
+
+        <dl class="release-meta" aria-label="Details zum aktuellen Release">
+          <div class="meta-item">
+            <dt>Version</dt>
+            <dd data-version-label>v1.3.1</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Plattform</dt>
+            <dd>macOS 14.0+ (Apple Silicon)</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Dateigrösse</dt>
+            <dd data-release-size>~2.4 MB (ZIP)</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Datenschutz</dt>
+            <dd>100 % lokal · Open Source</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- Interactive App Preview Mockup -->
+    <section class="preview-section" aria-labelledby="preview-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="preview-heading">Ein ruhiges Cockpit für deine ganze Reise</h2>
+          <p>Wechsle zwischen Kamera-Import, chronologischem Reisetagebuch und Apple-Fotos-Sync — nativ im macOS Light &amp; Dark Mode.</p>
+        </div>
+
+        <div class="preview-tabs" role="tablist" aria-label="MemoryBox Ansichten">
+          <button type="button" role="tab" id="tab-ingest" aria-selected="true" aria-controls="panel-ingest" class="tab-btn">
+            1. Aussortieren &amp; Import
+          </button>
+          <button type="button" role="tab" id="tab-timeline" aria-selected="false" aria-controls="panel-timeline" class="tab-btn">
+            2. Reisetagebuch &amp; Tage
+          </button>
+          <button type="button" role="tab" id="tab-sync" aria-selected="false" aria-controls="panel-sync" class="tab-btn">
+            3. Apple Fotos, Karte &amp; Zeit-Fix
+          </button>
+        </div>
+
+        <div class="mac-window">
+          <div class="mac-titlebar" aria-hidden="true">
+            <span class="traffic-dot dot-red"></span>
+            <span class="traffic-dot dot-yellow"></span>
+            <span class="traffic-dot dot-green"></span>
+            <span class="mac-title">MemoryBox — Südafrika 2026</span>
+          </div>
+
+          <div class="mac-body">
+            <aside class="mac-sidebar" aria-hidden="true">
+              <div class="mock-group-title">Reisen</div>
+              <div class="mock-nav-item is-active">Südafrika 2026</div>
+              <div class="mock-nav-item">Japan 2027</div>
+
+              <div class="mock-group-title">Bibliothek</div>
+              <div class="mock-nav-item">Tage <span class="mock-count">348</span></div>
+              <div class="mock-nav-item">Favoriten <span class="mock-count">42</span></div>
+              <div class="mock-nav-item">Karte <span class="mock-count">116</span></div>
+
+              <div class="mock-group-title">Geräte</div>
+              <div class="mock-nav-item">Nikon Z fc <span class="mock-pill">24</span></div>
+              <div class="mock-nav-item">Osmo Action 5 Pro <span class="mock-pill">9</span></div>
+            </aside>
+
+            <div class="mac-stage">
+              <div id="panel-ingest" role="tabpanel" aria-labelledby="tab-ingest" class="mock-panel">
+                <div class="mock-toolbar">
+                  <div>
+                    <strong>Nikon Z fc</strong>
+                    <span class="mock-sub">USB-C Kamera (PTP) · 24 neue Aufnahmen · RAW+JPG gebündelt</span>
+                  </div>
+                  <span class="mock-btn-primary">Aktionen ausführen</span>
+                </div>
+                <div class="mock-grid">
+                  <div class="mock-tile tile-keep">
+                    <span class="tile-badge badge-raw">NEF+JPG</span>
+                    <span class="tile-status status-keep">Importieren (K)</span>
+                    <div class="tile-art art-1"></div>
+                    <div class="tile-caption">DSC_0412.JPG · 34.2 MB</div>
+                  </div>
+                  <div class="mock-tile tile-keep">
+                    <span class="tile-badge badge-raw">NEF+JPG</span>
+                    <span class="tile-status status-keep">Importieren (K)</span>
+                    <div class="tile-art art-2"></div>
+                    <div class="tile-caption">DSC_0413.JPG · 31.8 MB</div>
+                  </div>
+                  <div class="mock-tile tile-delete">
+                    <span class="tile-badge">NEU</span>
+                    <span class="tile-status status-delete">Löschen (X)</span>
+                    <div class="tile-art art-3"></div>
+                    <div class="tile-caption">DSC_0414.JPG · Verwackelt</div>
+                  </div>
+                  <div class="mock-tile tile-keep">
+                    <span class="tile-badge">0:42</span>
+                    <span class="tile-status status-keep">Importieren (K)</span>
+                    <div class="tile-art art-4"></div>
+                    <div class="tile-caption">DJI_0018_D.MP4 · 148 MB</div>
+                  </div>
+                </div>
+                <div class="mock-shortcuts">
+                  <span><kbd>←</kbd><kbd>→</kbd> Navigieren</span>
+                  <span><kbd>Leertaste</kbd> Grossvorschau</span>
+                  <span><kbd>C</kbd> 2-Bild-Vergleich</span>
+                  <span><kbd>K</kbd> Importieren</span>
+                  <span><kbd>X</kbd> Löschen</span>
+                  <span><kbd>S</kbd> Überspringen</span>
+                </div>
+              </div>
+
+              <div id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline" class="mock-panel" hidden>
+                <div class="mock-day-card">
+                  <div class="mock-day-head">
+                    <strong>Mittwoch, 23. Dezember 2026</strong>
+                    <span class="mock-day-count">42 Fotos, 8 Videos · In Fotos ✓</span>
+                  </div>
+                  <div class="mock-day-fields">
+                    <span class="mock-field">📍 Kapstadt, Kirstenbosch &amp; Tafelberg</span>
+                    <span class="mock-field">✨ Sonnenuntergang am Signal Hill</span>
+                  </div>
+                  <p class="mock-day-note">Morgens durch den Botanischen Garten spaziert, abends mit der Seilbahn hoch zum Tafelberg bei perfekter goldener Stunde.</p>
+                </div>
+                <div class="mock-grid">
+                  <div class="mock-tile">
+                    <span class="tile-badge">Nikon Z fc</span>
+                    <span class="tile-star" aria-hidden="true">★</span>
+                    <div class="tile-art art-1"></div>
+                    <div class="tile-caption">18:42 · Tafelberg Blick</div>
+                  </div>
+                  <div class="mock-tile">
+                    <span class="tile-badge">Osmo Action 5 Pro</span>
+                    <span class="tile-status status-video">1:14</span>
+                    <div class="tile-art art-4"></div>
+                    <div class="tile-caption">16:15 · Küstenstrasse</div>
+                  </div>
+                  <div class="mock-tile">
+                    <span class="tile-badge">iPhone · Geteiltes Album</span>
+                    <span class="tile-star" aria-hidden="true">★</span>
+                    <div class="tile-art art-2"></div>
+                    <div class="tile-caption">12:08 · Kirstenbosch</div>
+                  </div>
+                  <div class="mock-tile">
+                    <span class="tile-badge">Nikon Z fc</span>
+                    <div class="tile-art art-3"></div>
+                    <div class="tile-caption">09:30 · Camps Bay</div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="panel-sync" role="tabpanel" aria-labelledby="tab-sync" class="mock-panel" hidden>
+                <div class="mock-sync-grid">
+                  <div class="mock-feature-box">
+                    <strong>Zwei-Wege Apple Fotos Sync</strong>
+                    <p>Hol neue iPhone- &amp; Begleitungs-Fotos automatisch aus deinem <em>Geteilten Album</em> in deinen <code>YYYY-MM-DD/</code>-Ordner — und lade Nikon/DJI-Highlights direkt in dein Apple-Fotos-Album hoch. Null Duplikate.</p>
+                  </div>
+                  <div class="mock-feature-box">
+                    <strong>Kamerauhr verstellt?</strong>
+                    <p>Wähle ein Referenzfoto, gib das echte Datum &amp; Uhrzeit ein — MemoryBox korrigiert EXIF/QuickTime verlustfrei für alle Fotos einer Kamera und verschiebt sie sauber in die richtigen Tagesordner.</p>
+                  </div>
+                  <div class="mock-feature-box">
+                    <strong>Reisekarte &amp; Backup-SSD</strong>
+                    <p>Alle GPS-verorteten Aufnahmen auf einer interaktiven Apple-Karte (<code>MapKit</code>) mit automatischer Orts-Erkennung — plus verifizierte Spiegelung auf deine externe Reise-SSD.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento Features -->
+    <section id="features" class="features-section" aria-labelledby="features-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="features-heading">Entwickelt für echte Ferienabende im Hotel</h2>
+          <p>Keine Abo-Cloud, keine Datenbank-Locks, keine Fremdbibliotheken — nur native Apple-Frameworks und offene Ordner.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card bento-wide">
+            <span class="card-kicker">Geräte-Erkennung</span>
+            <h3>Nikon Z fc (USB-C) &amp; DJI Osmo Action 5 Pro gleichzeitig</h3>
+            <p>Erkennt PTP/MTP-Kameras über <code>ImageCaptureCore</code> sowie SD-Karten und Action-Cams über automatische <code>DCIM</code>-Erkennung. Filtert Proxy-Dateien (<code>.LRF</code>, <code>.SRT</code>) aus und markiert beim Anstecken automatisch nur neue Aufnahmen.</p>
+          </article>
+
+          <article class="bento-card">
+            <span class="card-kicker">Turbo-Culling</span>
+            <h3>RAW+JPEG als eine Kachel</h3>
+            <p>Paart zusammengehörige <code>NEF+JPG</code>-Aufnahmen auf einer Kachel. Mit <kbd>K</kbd>, <kbd>X</kbd>, <kbd>S</kbd>, Auto-Weiter und 2-Bild-Direktvergleich (<kbd>C</kbd>) sortierst du hunderte Bilder in Minuten.</p>
+          </article>
+
+          <article class="bento-card">
+            <span class="card-kicker">Datensicherheit</span>
+            <h3>Exakte Byte-Verifizierung &amp; SSD-Backup</h3>
+            <p>Jede kopierte Datei wird anhand ihrer exakten Dateigrösse geprüft, bevor optional auf der Kamera gelöscht wird. Mit 1 Klick spiegelst du die gesamte Reise verifiziert auf deine externe Backup-SSD.</p>
+          </article>
+
+          <article class="bento-card bento-wide">
+            <span class="card-kicker">Apple Fotos &amp; Geteilte Alben</span>
+            <h3>Zwei-Wege-Sync ohne Duplikate</h3>
+            <p>Synchronisiere neue Fotos automatisch live aus deinem <strong>Geteilten Album</strong>, einem normalen Album oder einem Datumsbereich in deinen lokalen Reiseordner — und lade ausgewählte Kamera-Aufnahmen (mit RAW+JPEG-Bündelung) direkt in Apple Fotos hoch oder teile sie über das native macOS Teilen-Menü.</p>
+          </article>
+
+          <article class="bento-card">
+            <span class="card-kicker">Zeitreise-Fix</span>
+            <h3>Bulk Datum- &amp; Uhrzeit-Korrektur</h3>
+            <p>Kamera noch auf Schweizer Zeit oder falschem Jahr? Korrigiere ganze Kameras, Tage oder Auswahlen per Referenzfoto — verlustfrei in EXIF &amp; QuickTime inkl. automatischer Tagesordner-Sortierung.</p>
+          </article>
+
+          <article class="bento-card">
+            <span class="card-kicker">Reisetagebuch &amp; Karte</span>
+            <h3>Mehrere Ferien-Ablagen &amp; <code>trip-data.json</code></h3>
+            <p>Verwalte beliebig viele Reisen in der Sidebar, halte pro Tag Ort (auch automatisch aus GPS), Titel und Notizen fest, trimme Action-Cam-Clips verlustfrei und entdecke deine Route auf der integrierten Karte.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Evening Workflow Steps -->
+    <section id="workflow" class="workflow-section" aria-labelledby="workflow-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="workflow-heading">In 3 Schritten vom Foto-Tag zum fertigen Reisetagebuch</h2>
+        </div>
+
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-num" aria-hidden="true">01</span>
+            <h3>Anstecken &amp; sichten</h3>
+            <p>Nikon Z fc per USB-C oder Osmo-SD-Karte anschliessen. MemoryBox zeigt sofort nur die heutigen, neuen Dateien mit schnellen Thumbnails, Foto-Zoom und Video-Player.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-num" aria-hidden="true">02</span>
+            <h3>Mit der Tastatur aussortieren</h3>
+            <p>Drücke <kbd>K</kbd> (Importieren), <kbd>X</kbd> (Löschen) oder <kbd>S</kbd> (Überspringen). Klicke auf <em>Aktionen ausführen</em>: Alles landet verifiziert in <code>YYYY-MM-DD/</code> und optional direkt in Apple Fotos.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-num" aria-hidden="true">03</span>
+            <h3>Ort &amp; Notiz ergänzen, teilen</h3>
+            <p>Schreib kurz Ort und Highlights des Tages direkt in den Tages-Header, markiere Favoriten mit dem Stern und schick deine Auswahl per 1-Klick ins Geteilte Album.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- Installation & Updates -->
+    <section id="install" class="install-section" aria-labelledby="install-heading">
+      <div class="container">
+        <div class="install-card">
+          <div class="install-copy">
+            <h2 id="install-heading">Installation &amp; Updates auf macOS</h2>
+            <p>MemoryBox ist bewusst ohne kostenpflichtigen Apple-Developer-Account Ad-hoc signiert und läuft ohne App Sandbox für freien Zugriff auf Kameras, SD-Karten und deine Reiseordner.</p>
+
+            <ol class="install-steps">
+              <li><strong>Lade <code data-zip-name>MemoryBox-v1.3.1.zip</code></strong> herunter und entpacke das Archiv per Doppelklick.</li>
+              <li><strong>Ziehe <code>MemoryBox.app</code></strong> in deinen Ordner <strong>Programme</strong> (<code>/Applications</code>).</li>
+              <li><strong>Beim ersten Start:</strong> Falls macOS Gatekeeper fragt, klicke auf <em>Done</em> und öffne danach <em>System Settings → Privacy &amp; Security → Open Anyway</em> (nur einmalig nötig).</li>
+              <li><strong>Künftige Updates:</strong> Direkt in der App unten links auf <strong>«Nach Updates suchen»</strong> klicken — MemoryBox aktualisiert sich per 1-Klick selbst.</li>
+            </ol>
+          </div>
+
+          <div class="install-terminal">
+            <div class="terminal-head">
+              <span>Optional: Schnell-Installation / Update per Terminal</span>
+              <button type="button" class="btn-copy" data-copy-target="terminal-cmd">Kopieren</button>
+            </div>
+            <pre role="region" aria-label="Terminal-Befehl für Installation und Update" tabindex="0"><code id="terminal-cmd">gh release download --repo laurinscheuber/MemoryBox --pattern "MemoryBox-v*.zip" --dir /tmp --clobber \
+  &amp;&amp; rm -rf /Applications/MemoryBox.app \
+  &amp;&amp; ditto -x -k /tmp/MemoryBox-v*.zip /Applications \
+  &amp;&amp; xattr -dr com.apple.quarantine /Applications/MemoryBox.app \
+  &amp;&amp; open /Applications/MemoryBox.app</code></pre>
+            <p class="terminal-hint">Deine gespeicherten Reisen und alle <code>trip-data.json</code>-Daten liegen ausserhalb der App und bleiben bei jedem Update vollständig erhalten.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="faq-section" aria-labelledby="faq-heading">
+      <div class="container faq-container">
+        <div class="section-header">
+          <h2 id="faq-heading">Häufige Fragen</h2>
+        </div>
+
+        <div class="faq-list">
+          <details name="faq" open>
+            <summary>Welche Kameras und Dateiformate werden unterstützt?</summary>
+            <div class="faq-body">
+              <p>MemoryBox wurde speziell für die <strong>Nikon Z fc</strong> (USB-C via PTP/MTP oder SD-Karte) und die <strong>DJI Osmo Action 5 Pro</strong> (USB-C Mass Storage / microSD) optimiert, funktioniert aber mit praktisch jeder Digitalkamera, Action-Cam und SD-Karte mit <code>DCIM</code>-Ordner. Unterstützt werden <code>JPEG</code>, <code>HEIC</code>, <code>PNG</code>, <code>TIFF</code>, <code>NEF</code>, <code>DNG</code>, <code>ARW</code>, <code>CR3</code>, <code>RAF</code> sowie <code>MP4</code>, <code>MOV</code> und <code>M4V</code>.</p>
+            </div>
+          </details>
+
+          <details name="faq">
+            <summary>Wo speichert MemoryBox meine Fotos, Notizen und Favoriten?</summary>
+            <div class="faq-body">
+              <p>Ausschliesslich lokal in dem Projektordner, den du selbst wählst (z. B. <code>~/Pictures/Südafrika 2026</code>). Alle Fotos und Videos werden sauber in <code>YYYY-MM-DD/</code>-Unterordner sortiert; Orte, Tagestitel, Tagesnotizen, Einzelnotizen, Favoriten und Import-History stehen in einer offenen, menschenlesbaren Datei <code>trip-data.json</code> direkt im selben Ordner.</p>
+            </div>
+          </details>
+
+          <details name="faq">
+            <summary>Werden meine Originalfotos beim Korrigieren der Kamerauhr komprimiert?</summary>
+            <div class="faq-body">
+              <p>Nein. Bei <code>JPEG</code>, <code>HEIC</code>, <code>PNG</code> und <code>TIFF</code> schreibt MemoryBox das Datum über Apples <code>CGImageDestinationCopyImageSource</code> verlustfrei ohne Neu-Komprimierung. Bei <code>MP4</code>/<code>MOV</code> wird verlustfreies Passthrough-Remuxing verwendet. RAW-Dateien (<code>NEF</code>, <code>DNG</code>) bleiben bit-genau unverändert und erhalten Dateisystem-Zeitstempel sowie die Korrektur in <code>trip-data.json</code>.</p>
+            </div>
+          </details>
+
+          <details name="faq">
+            <summary>Wie funktioniert die Synchronisation mit Apple Fotos und Geteilten Alben?</summary>
+            <div class="faq-body">
+              <p>Du kannst in beide Richtungen arbeiten: Fotos aus deinem <strong>Geteilten Album</strong> (z. B. auch von deiner Reisebegleitung), einem eigenen Album oder einem Datumsbereich werden automatisch in deinen <code>YYYY-MM-DD/</code>-Ordner heruntergeladen. Umgekehrt lädt MemoryBox importierte Kamera-Aufnahmen direkt in ein wählbares Apple-Fotos-Album hoch und bietet überall einen 1-Klick-Button fürs native macOS <em>Geteilte Alben</em>-Teilen-Menü.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="/assets/favicon-64.png" alt="" width="24" height="24" loading="lazy">
+        <span>MemoryBox · Native macOS-App</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/laurinscheuber/MemoryBox/releases" target="_blank" rel="noopener noreferrer">Alle Releases</a>
+        <a href="https://github.com/laurinscheuber/MemoryBox" target="_blank" rel="noopener noreferrer">Quellcode auf GitHub</a>
+        <button type="button" class="link-btn" id="footer-changelog-btn">Changelog</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Native Modal Dialog for Release Notes -->
+  <dialog id="changelog-dialog" class="changelog-dialog" closedby="any" aria-labelledby="changelog-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="changelog-title">Release Notes</h2>
+        <p class="dialog-sub" data-release-published>Aktuelles Release auf GitHub</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="dialog-close" aria-label="Dialog schliessen">✕</button>
+      </form>
+    </div>
+
+    <div class="dialog-body" id="changelog-content">
+      <p class="muted">Lade aktuelle Release-Informationen von GitHub…</p>
+    </div>
+
+    <div class="dialog-footer">
+      <a
+        class="btn btn-sm btn-secondary"
+        href="https://github.com/laurinscheuber/MemoryBox/releases"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Alle Releases auf GitHub
+      </a>
+      <a
+        class="btn btn-sm btn-primary"
+        data-download-link
+        href="https://github.com/laurinscheuber/MemoryBox/releases/latest/download/MemoryBox-v1.3.1.zip"
+      >
+        Aktuelle Version laden
+      </a>
+    </div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
