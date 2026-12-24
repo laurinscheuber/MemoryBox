@@ -10,6 +10,8 @@ struct IngestGridItemView: View {
     let onSelectAndPreview: () -> Void
     let onDecisionChange: (IngestDecision) -> Void
 
+    @Environment(\.memoryBoxTheme) private var theme
+
     @State private var thumbnail: NSImage?
 
     private var item: DeviceMediaItem { group.primaryItem }
@@ -120,15 +122,15 @@ struct IngestGridItemView: View {
                 }
             }
             .padding(8)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(theme.cardBackground)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: theme.style.tileCornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: isSelected ? 2.5 : 1.2)
+            RoundedRectangle(cornerRadius: theme.style.tileCornerRadius, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isSelected ? 2.6 : 1.2)
         )
         .shadow(
-            color: isSelected ? Color.accentColor.opacity(0.28) : Color.black.opacity(0.08),
+            color: isSelected ? theme.accent.opacity(0.32) : Color.black.opacity(0.08),
             radius: isSelected ? 6 : 2,
             y: 1
         )
@@ -139,7 +141,7 @@ struct IngestGridItemView: View {
 
     private var borderColor: Color {
         if isSelected {
-            return .accentColor
+            return theme.accent
         }
         switch decision {
         case .importItem:
@@ -147,7 +149,7 @@ struct IngestGridItemView: View {
         case .deleteFromDevice:
             return .red.opacity(0.8)
         case .skip:
-            return Color(nsColor: .separatorColor)
+            return theme.border
         }
     }
 

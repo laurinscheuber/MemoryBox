@@ -7,6 +7,7 @@ struct MemoryBoxApp: App {
     @State private var applePhotos = ApplePhotosService()
     @State private var backupService = BackupService()
     @State private var updateService = UpdateService()
+    @State private var themeManager = ThemeManager()
 
     var body: some Scene {
         WindowGroup("MemoryBox") {
@@ -15,7 +16,8 @@ struct MemoryBoxApp: App {
                 deviceMonitor: deviceMonitor,
                 applePhotos: applePhotos,
                 backupService: backupService,
-                updateService: updateService
+                updateService: updateService,
+                themeManager: themeManager
             )
             .onAppear {
                 deviceMonitor.startMonitoring()
@@ -23,10 +25,15 @@ struct MemoryBoxApp: App {
                 updateService.checkOnLaunchIfNeeded()
             }
         }
-        .defaultSize(width: 1320, height: 840)
+        .defaultSize(width: 1340, height: 860)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .appInfo) {
+                Button("Design & Stil anpassen…") {
+                    themeManager.showingDesignStudio = true
+                }
+                .keyboardShortcut(",", modifiers: [.command])
+
                 Button("Nach Updates suchen…") {
                     updateService.checkForUpdatesInteractively()
                 }

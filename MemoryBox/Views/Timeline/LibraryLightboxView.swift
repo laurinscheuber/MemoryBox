@@ -11,6 +11,8 @@ struct LibraryLightboxView: View {
     let onNext: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.memoryBoxTheme) private var theme
+
     @State private var fullImage: NSImage?
     @State private var isLoadingPhoto: Bool = false
     @State private var showingTrimmer: Bool = false
@@ -108,6 +110,25 @@ struct LibraryLightboxView: View {
             }
             .buttonStyle(.plain)
             .help("Favorit umschalten (F)")
+
+            if item.mediaKind == .photo {
+                let isCurrentCover = tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
+                Button {
+                    tripStore.setTripCoverItem(item)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isCurrentCover ? "checkmark.circle.fill" : "photo.artframe")
+                        Text(isCurrentCover ? "Titelbild" : "Als Titelbild")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(isCurrentCover ? theme.onAccent : .white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(isCurrentCover ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Als Reise-Titelbild festlegen & Farbwelt automatisch daraus ableiten")
+            }
 
             if item.mediaKind == .video, let duration = item.exif.duration, duration > 1.0 {
                 Button {
@@ -233,25 +254,26 @@ struct LibraryLightboxView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Notiz zu dieser Aufnahme", systemImage: "note.text")
-                        .font(.subheadline.weight(.semibold))
+                        .font(theme.sectionTitleFont(size: 14))
 
                     TextField("Persönliche Notiz hinzufügen…", text: itemNoteBinding, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.subheadline)
                         .lineLimit(3...8)
                         .padding(10)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(theme.border, lineWidth: 1)
                         )
                 }
 
                 Divider()
+                    .overlay(theme.border)
 
                 VStack(alignment: .leading, spacing: 10) {
                     Label("EXIF- & Datei-Details", systemImage: "info.circle")
-                        .font(.subheadline.weight(.semibold))
+                        .font(theme.sectionTitleFont(size: 14))
 
                     exifRow("Aufnahmedatum", DateFormatters.swissDateTime(from: item.captureDate))
                     if let camera = item.exif.displayCameraName {
@@ -285,9 +307,9 @@ struct LibraryLightboxView: View {
             .padding(16)
         }
         .frame(width: 300)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(theme.cardBackground)
         .overlay(alignment: .leading) {
-            Divider()
+            Divider().overlay(theme.border)
         }
     }
 

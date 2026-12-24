@@ -1,9 +1,14 @@
+import AppKit
 import SwiftUI
 
 struct TimelineView: View {
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
+    let themeManager: ThemeManager
     let favoritesOnlyMode: Bool
+    let onOpenMap: () -> Void
+
+    @Environment(\.memoryBoxTheme) private var theme
 
     @State private var searchText: String = ""
     @State private var mediaFilter: LibraryMediaFilter = .all
@@ -15,6 +20,7 @@ struct TimelineView: View {
     @State private var selectedItemIDs: Set<String> = []
     @State private var dateCorrectionService = DateCorrectionService()
     @State private var bulkDateRequest: BulkDateEditRequest?
+    @State private var heroCoverImage: NSImage?
 
     private var selectedLibraryItems: [LibraryMediaItem] {
         flattenedVisibleItems.filter { selectedItemIDs.contains($0.id) }
@@ -31,6 +37,14 @@ struct TimelineView: View {
             cameraFilter: selectedCamera.isEmpty ? nil : selectedCamera,
             sortOrder: sortOrder
         )
+    }
+
+    private var chronologicalDayNumberByKey: [String: Int] {
+        var map: [String: Int] = [:]
+        for (idx, group) in tripStore.chronologicalDayGroups.enumerated() {
+            map[group.dayKey] = idx + 1
+        }
+        return map
     }
 
     private var flattenedVisibleItems: [LibraryMediaItem] {
@@ -50,17 +64,18 @@ struct TimelineView: View {
                 VStack(spacing: 0) {
                     filterToolbar
                     Divider()
+                        .overlay(theme.border)
                     if applePhotos.isBusy, let progress = applePhotos.uploadProgress {
                         applePhotosProgressBanner(progress)
-                        Divider()
+                        Divider().overlay(theme.border)
                     }
                     if dateCorrectionService.isRunning, let progress = dateCorrectionService.progress {
                         dateCorrectionProgressBanner(progress)
-                        Divider()
+                        Divider().overlay(theme.border)
                     }
                     if isSelectionMode || !selectedItemIDs.isEmpty {
                         multiSelectActionBar
-                        Divider()
+                        Divider().overlay(theme.border)
                     }
                     timelineContent
                 }
@@ -87,6 +102,9 @@ struct TimelineView: View {
                 .transition(.opacity)
                 .zIndex(10)
             }
+        }
+        .task(id: tripStore.effectiveCoverImageURL) {
+            await loadHeroCoverImage()
         }
         .onChange(of: favoritesOnlyMode) { _, _ in
             lightboxItemID = nil
@@ -138,6 +156,8 @@ struct TimelineView: View {
                 tripStore: tripStore,
                 dateCorrectionService: dateCorrectionService
             )
+            .environment(\.memoryBoxTheme, theme)
+            .tint(theme.accent)
         }
         .alert(
             dateCorrectionReportTitle(dateCorrectionService.lastReport),
@@ -158,65 +178,241 @@ struct TimelineView: View {
     // MARK: - Onboarding (No Folder Selected)
 
     private var onboardingView: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "photo.stack")
-                .font(.system(size: 54))
-                .foregroundStyle(.tint)
+        VStack(spacing: 22) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(theme.heroGradient)
+                    .frame(width: 84, height: 84)
+                    .shadow(color: theme.accent.opacity(0.32), radius: 14, y: 6)
 
-            VStack(spacing: 6) {
+                Image(systemName: "camera.aperture")
+                    .font(.system(size: 38, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(spacing: 8) {
                 Text("Willkommen bei MemoryBox")
-                    .font(.title.weight(.semibold))
-                Text("Wähle einen lokalen Projektordner für deine Reise (z. B. «Südafrika 2026»), um Fotos und Videos nach Tagen zu organisieren, Ortsinfos festzuhalten und neue Aufnahmen von deinen Kameras zu importieren.")
+                    .font(theme.heroTitleFont(size: 30))
+                Text("Erstelle eine Ferien-Ablage für deine Reise (z. B. «Südafrika 2026»), um Fotos und Videos nach Tagen zu ordnen, Orte auf deiner Reisekarte zu pinnen und deine eigene Farbwelt aus dem Titelbild zu gestalten.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 480)
+                    .frame(maxWidth: 500)
             }
 
-            Button {
-                tripStore.chooseTargetFolder()
-            } label: {
-                Label("Zielordner wählen", systemImage: "folder.badge.plus")
+            HStack(spacing: 12) {
+                Button {
+                    tripStore.chooseTargetFolder()
+                } label: {
+                    Label("Reiseordner wählen", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    themeManager.showingDesignStudio = true
+                } label: {
+                    Label("Design & Stil", systemImage: "paintpalette.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
         }
-        .padding(36)
+        .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Bespoke Trip Cover Hero Banner
+
+    private var tripHeroBanner: some View {
+        let totalPhotos = tripStore.libraryItems.filter { $0.mediaKind == .photo }.count
+        let totalVideos = tripStore.libraryItems.filter { $0.mediaKind == .video }.count
+        let totalDays = tripStore.chronologicalDayGroups.count
+        let mappedStops = tripStore.mapDayStops.count
+
+        return ZStack(alignment: .bottomLeading) {
+            // Atmospheric blurred cover background
+            ZStack {
+                theme.heroGradient
+
+                if let heroCoverImage {
+                    Image(nsImage: heroCoverImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .blur(radius: 26)
+                        .scaleEffect(1.18)
+                        .opacity(0.55)
+                }
+
+                LinearGradient(
+                    colors: [
+                        theme.deepTone.opacity(0.84),
+                        theme.deepTone.opacity(0.62),
+                        Color.black.opacity(0.56),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .clipped()
+
+            HStack(alignment: .center, spacing: 20) {
+                // Framed Trip Profile Picture (clickable to change)
+                Button {
+                    themeManager.showingDesignStudio = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        ZStack {
+                            theme.heroGradient
+                            if let heroCoverImage {
+                                Image(nsImage: heroCoverImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 118, height: 118)
+                                    .clipped()
+                            } else {
+                                Image(systemName: "photo.artframe")
+                                    .font(.system(size: 34))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                        .frame(width: 118, height: 118)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.style.usesPolaroidFrame ? 5 : 14, style: .continuous))
+                        .padding(theme.style.usesPolaroidFrame ? 6 : 0)
+                        .padding(.bottom, theme.style.usesPolaroidFrame ? 10 : 0)
+                        .background(
+                            theme.style.usesPolaroidFrame ? theme.polaroidPaper : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.style.usesPolaroidFrame ? 6 : 14, style: .continuous)
+                                .strokeBorder(.white.opacity(0.42), lineWidth: 1.5)
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+
+                        Image(systemName: "pencil.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white, theme.accent)
+                            .offset(x: 4, y: 4)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Reise-Titelbild & Farbpalette im Design-Studio anpassen")
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(favoritesOnlyMode ? "HIGHLIGHTS" : theme.style.displayName.uppercased())
+                            .font(.system(size: 10, weight: .bold, design: theme.style.metaDesign))
+                            .tracking(1.1)
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(theme.accent, in: Capsule())
+
+                        if let rangeText = tripStore.tripDateRangeText {
+                            Text(rangeText)
+                                .font(theme.metaFont(size: 11))
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                    }
+
+                    Text(favoritesOnlyMode ? "Favoriten · \(tripStore.targetFolderName)" : tripStore.targetFolderName)
+                        .font(theme.heroTitleFont(size: 30))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    HStack(spacing: 14) {
+                        heroStatPill(icon: "calendar", text: "\(totalDays) \(totalDays == 1 ? "Tag" : "Tage")")
+                        heroStatPill(icon: "photo", text: "\(totalPhotos) Fotos")
+                        if totalVideos > 0 {
+                            heroStatPill(icon: "video", text: "\(totalVideos) Videos")
+                        }
+                        heroStatPill(
+                            icon: "map",
+                            text: mappedStops > 0 ? "\(mappedStops) auf Karte" : "Karte verorten"
+                        )
+                    }
+                }
+
+                Spacer(minLength: 12)
+
+                VStack(alignment: .trailing, spacing: 8) {
+                    Button {
+                        themeManager.showingDesignStudio = true
+                    } label: {
+                        HStack(spacing: 7) {
+                            HStack(spacing: -3) {
+                                Circle().fill(theme.accent).frame(width: 11, height: 11)
+                                    .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                                Circle().fill(theme.secondaryAccent).frame(width: 11, height: 11)
+                                    .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                            }
+                            Text("Stil & Farben")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.white.opacity(0.16), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        onOpenMap()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "map.fill")
+                                .font(.caption)
+                            Text("Reisekarte öffnen")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(theme.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 20)
+        }
+        .frame(minHeight: 158)
+        .clipShape(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius + 2, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.style.cardCornerRadius + 2, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(theme.isDark ? 0.36 : 0.14), radius: 14, y: 5)
+    }
+
+    private func heroStatPill(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.8))
+            Text(text)
+                .font(theme.metaFont(size: 11))
+                .foregroundStyle(.white.opacity(0.92))
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(.white.opacity(0.12), in: Capsule())
     }
 
     // MARK: - Filter Toolbar
 
     private var filterToolbar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(favoritesOnlyMode ? "Favoriten" : tripStore.targetFolderName)
-                        .font(.title3.weight(.semibold))
-                    HStack(spacing: 6) {
-                        Text("\(dayGroups.count) \(dayGroups.count == 1 ? "Tag" : "Tage")")
-                        Text("·")
-                        Text("\(flattenedVisibleItems.count) \(flattenedVisibleItems.count == 1 ? "Medium" : "Medien")")
-                        if tripStore.isScanningLibrary {
-                            Text("·")
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("Scanne Ordner…")
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
+        VStack(spacing: 9) {
+            HStack(spacing: 10) {
                 // Search bar for location, day title, day note, item note, filename
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.accent)
                     TextField("Ort, Titel, Notiz suchen…", text: $searchText)
                         .textFieldStyle(.plain)
-                        .frame(width: 210)
+                        .frame(width: 220)
                     if !searchText.isEmpty {
                         Button {
                             searchText = ""
@@ -227,13 +423,25 @@ struct TimelineView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(theme.border, lineWidth: 1)
                 )
+
+                if tripStore.isScanningLibrary {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Scanne…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
 
                 Button {
                     let scopeItems = selectedLibraryItems.isEmpty ? flattenedVisibleItems : selectedLibraryItems
@@ -273,15 +481,15 @@ struct TimelineView: View {
                     let badgeCount = pendingPull > 0 ? pendingPull : unsynced
                     HStack(spacing: 5) {
                         Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
-                            .foregroundStyle(badgeCount > 0 ? Color.accentColor : Color.green)
+                            .foregroundStyle(badgeCount > 0 ? theme.accent : Color.green)
                         Text("Apple Fotos")
                         if badgeCount > 0 {
                             Text("\(badgeCount)")
                                 .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(theme.onAccent)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
-                                .background(pendingPull > 0 ? Color.orange : Color.accentColor, in: Capsule())
+                                .background(pendingPull > 0 ? Color.orange : theme.accent, in: Capsule())
                         }
                     }
                 }
@@ -337,8 +545,8 @@ struct TimelineView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .padding(.vertical, 11)
+        .background(theme.cardBackground.opacity(0.9))
     }
 
     // MARK: - Day List Content
@@ -350,34 +558,50 @@ struct TimelineView: View {
                 ProgressView()
                     .controlSize(.large)
                 Text("Scanne «\(tripStore.targetFolderName)»…")
-                    .font(.headline)
+                    .font(theme.sectionTitleFont(size: 16))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if dayGroups.isEmpty {
-            ContentUnavailableView {
-                Label(
-                    emptyStateTitle,
-                    systemImage: favoritesOnlyMode ? "star" : "photo.on.rectangle.angled"
-                )
-            } description: {
-                Text(emptyStateDescription)
-            } actions: {
-                if !searchText.isEmpty || !selectedCamera.isEmpty || (!favoritesOnlyMode && mediaFilter != .all) {
-                    Button("Filter zurücksetzen") {
-                        searchText = ""
-                        selectedCamera = ""
-                        mediaFilter = .all
+            ScrollView {
+                VStack(spacing: 24) {
+                    tripHeroBanner
+
+                    VStack(spacing: 10) {
+                        Image(systemName: favoritesOnlyMode ? "star" : "photo.on.rectangle.angled")
+                            .font(.system(size: 40))
+                            .foregroundStyle(theme.accent)
+                        Text(emptyStateTitle)
+                            .font(theme.sectionTitleFont(size: 18))
+                        Text(emptyStateDescription)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 440)
+                        if !searchText.isEmpty || !selectedCamera.isEmpty || (!favoritesOnlyMode && mediaFilter != .all) {
+                            Button("Filter zurücksetzen") {
+                                searchText = ""
+                                selectedCamera = ""
+                                mediaFilter = .all
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
-                    .buttonStyle(.bordered)
+                    .padding(36)
+                    .frame(maxWidth: .infinity)
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
                 }
+                .padding(20)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 26) {
+                    tripHeroBanner
+
                     ForEach(dayGroups) { group in
                         DaySectionView(
                             dayGroup: group,
+                            dayIndexNumber: chronologicalDayNumberByKey[group.dayKey] ?? 1,
                             tripStore: tripStore,
                             applePhotos: applePhotos,
                             isSelectionMode: isSelectionMode || !selectedItemIDs.isEmpty,
@@ -397,6 +621,9 @@ struct TimelineView: View {
                             },
                             onSelectItem: { item in
                                 lightboxItemID = item.id
+                            },
+                            onSetAsTripCover: { item in
+                                tripStore.setTripCoverItem(item)
                             }
                         )
                     }
@@ -404,6 +631,14 @@ struct TimelineView: View {
                 .padding(20)
             }
         }
+    }
+
+    private func loadHeroCoverImage() async {
+        guard let url = tripStore.effectiveCoverImageURL else {
+            heroCoverImage = nil
+            return
+        }
+        heroCoverImage = await ThumbnailService.shared.loadThumbnail(for: url, kind: .photo, maxPixelSize: 480)
     }
 
     private var emptyStateTitle: String {
@@ -418,7 +653,7 @@ struct TimelineView: View {
 
     private var emptyStateDescription: String {
         if tripStore.libraryItems.isEmpty {
-            return "Schliesse deine Nikon Z fc oder DJI Osmo Action 5 Pro an und importiere deine ersten Aufnahmen über die Sidebar unter «Geräte»."
+            return "Schliesse deine Nikon Z fc oder DJI Osmo Action 5 Pro an und importiere deine ersten Aufnahmen über die Sidebar unter «Kameras & SD-Karten»."
         }
         if favoritesOnlyMode || effectiveMediaFilter == .favorites {
             return "Markiere deine schönsten Fotos und Videos mit dem Stern-Symbol, um sie hier gesammelt anzuzeigen."
@@ -432,7 +667,7 @@ struct TimelineView: View {
         let chosen = selectedLibraryItems
         return HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.tint)
+                .foregroundStyle(theme.accent)
             Text(chosen.isEmpty ? "Klicke auf Kacheln zum Auswählen" : "\(chosen.count) ausgewählt")
                 .font(.subheadline.weight(.medium))
 
@@ -488,7 +723,7 @@ struct TimelineView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(0.08))
+        .background(theme.subtleAccentFill)
     }
 
     private func toggleItemSelection(_ item: LibraryMediaItem) {
@@ -536,7 +771,7 @@ struct TimelineView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.08))
+        .background(theme.subtleAccentFill)
     }
 
     private func pullReportTitle(_ report: ApplePhotosPullOutcome?) -> String {
@@ -614,7 +849,7 @@ struct TimelineView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.08))
+        .background(theme.subtleAccentFill)
     }
 
     private func dateCorrectionReportTitle(_ report: DateCorrectionReport?) -> String {

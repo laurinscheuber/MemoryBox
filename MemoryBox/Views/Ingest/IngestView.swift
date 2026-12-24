@@ -7,6 +7,8 @@ struct IngestView: View {
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
 
+    @Environment(\.memoryBoxTheme) private var theme
+
     @State private var gridColumnCount: Int = 4
     @State private var showingApplePhotosPopover: Bool = false
     @State private var showingClockOffsetPopover: Bool = false
@@ -169,13 +171,13 @@ struct IngestView: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: device.systemImage)
                     .font(.title2)
-                    .foregroundStyle(.tint)
-                    .frame(width: 34, height: 34)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(theme.onAccent)
+                    .frame(width: 36, height: 36)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name)
-                        .font(.title3.weight(.semibold))
+                        .font(theme.sectionTitleFont(size: 18))
                     HStack(spacing: 8) {
                         Text(device.transport.displayLabel)
                         Text("·")
@@ -285,7 +287,7 @@ struct IngestView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(theme.cardBackground)
     }
 
     private var clockReferenceItem: DeviceMediaItem? {
@@ -523,7 +525,7 @@ struct IngestView: View {
             }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .background(theme.cardBackground.opacity(0.65))
     }
 
     // MARK: - Responsive Grid
@@ -631,8 +633,8 @@ struct IngestView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 18)
-        .padding(.vertical, 6)
-        .background(.bar)
+        .padding(.vertical, 7)
+        .background(theme.cardBackground)
     }
 
     private func shortcutBadge(_ key: String, _ label: String) -> some View {

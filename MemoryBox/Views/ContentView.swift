@@ -6,9 +6,16 @@ struct ContentView: View {
     let applePhotos: ApplePhotosService
     let backupService: BackupService
     @Bindable var updateService: UpdateService
+    @Bindable var themeManager: ThemeManager
+
+    @Environment(\.colorScheme) private var systemColorScheme
 
     @State private var selection: SidebarDestination? = .timeline
     @State private var ingestViewModels: [String: IngestViewModel] = [:]
+
+    private var resolvedTheme: ResolvedAppTheme {
+        themeManager.resolvedTheme(systemColorScheme: systemColorScheme)
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -17,15 +24,31 @@ struct ContentView: View {
                 tripStore: tripStore,
                 deviceMonitor: deviceMonitor,
                 backupService: backupService,
-                updateService: updateService
+                updateService: updateService,
+                themeManager: themeManager
             )
         } detail: {
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(canvasBackdrop)
         }
+        .environment(\.memoryBoxTheme, resolvedTheme)
+        .tint(resolvedTheme.accent)
+        .preferredColorScheme(resolvedTheme.preferredColorScheme)
         .toolbar {
-            ToolbarItem(placement: .automatic) {
+            ToolbarItemGroup(placement: .automatic) {
+                Button {
+                    themeManager.showingDesignStudio = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(resolvedTheme.accent)
+                            .frame(width: 9, height: 9)
+                        Text("Design")
+                    }
+                }
+                .help("Design-Stil, Farbwelt & Reise-Titelbild anpassen (⌘,)")
+
                 Button {
                     updateService.checkForUpdatesInteractively()
                 } label: {
@@ -35,15 +58,20 @@ struct ContentView: View {
                         Label("Updates", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
-                .tint(updateService.availableUpdate != nil ? .accentColor : nil)
+                .tint(updateService.availableUpdate != nil ? resolvedTheme.accent : nil)
                 .help("Auf GitHub nach neuen MemoryBox-Releases suchen (aktuell v\(updateService.currentVersion))")
             }
         }
         .onAppear {
             applePhotos.attachTripStore(tripStore)
+            themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
         }
         .onChange(of: tripStore.targetFolderURL) { _, _ in
             applePhotos.attachTripStore(tripStore)
+            themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+        }
+        .onChange(of: tripStore.effectiveCoverImageURL) { _, newCoverURL in
+            themeManager.updateActiveTripCover(newCoverURL)
         }
         .onChange(of: deviceMonitor.devices) { _, newDevices in
             let activeIDs = Set(newDevices.map(\.id))
@@ -65,12 +93,23 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
-                .overlay(alignment: .top) { Divider() }
+                .background(resolvedTheme.cardBackground)
+                .overlay(alignment: .top) {
+                    Divider().overlay(resolvedTheme.border)
+                }
             }
         }
         .sheet(isPresented: $updateService.showingUpdateSheet) {
             UpdateSheetView(updateService: updateService)
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+        }
+        .sheet(isPresented: $themeManager.showingDesignStudio) {
+            DesignStudioSheetView(tripStore: tripStore, themeManager: themeManager)
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
         }
         .alert(
             backupReportTitle(backupService.lastReport),
@@ -89,19 +128,51 @@ struct ContentView: View {
     }
 
     @ViewBuilder
+    private var canvasBackdrop: some View {
+        ZStack {
+            resolvedTheme.canvasBackground
+            if resolvedTheme.style == .atelier {
+                RadialGradient(
+                    colors: [
+                        resolvedTheme.accent.opacity(resolvedTheme.isDark ? 0.14 : 0.10),
+                        resolvedTheme.secondaryAccent.opacity(resolvedTheme.isDark ? 0.08 : 0.06),
+                        .clear,
+                    ],
+                    center: .topTrailing,
+                    startRadius: 20,
+                    endRadius: 640
+                )
+            } else if resolvedTheme.style == .editorial {
+                LinearGradient(
+                    colors: [
+                        resolvedTheme.accent.opacity(resolvedTheme.isDark ? 0.07 : 0.045),
+                        .clear,
+                    ],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
     private var detailContent: some View {
         switch selection {
         case .timeline, .none:
             TimelineView(
                 tripStore: tripStore,
                 applePhotos: applePhotos,
-                favoritesOnlyMode: false
+                themeManager: themeManager,
+                favoritesOnlyMode: false,
+                onOpenMap: { selection = .map }
             )
         case .favorites:
             TimelineView(
                 tripStore: tripStore,
                 applePhotos: applePhotos,
-                favoritesOnlyMode: true
+                themeManager: themeManager,
+                favoritesOnlyMode: true,
+                onOpenMap: { selection = .map }
             )
         case .map:
             TripMapView(
