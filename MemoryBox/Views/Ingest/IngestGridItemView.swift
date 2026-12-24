@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct IngestGridItemView: View {
-    let item: DeviceMediaItem
+    let group: IngestDisplayGroup
     let decision: IngestDecision
     let historyStatus: DeviceHistoryStatus
     let isSelected: Bool
@@ -11,6 +11,8 @@ struct IngestGridItemView: View {
     let onDecisionChange: (IngestDecision) -> Void
 
     @State private var thumbnail: NSImage?
+
+    private var item: DeviceMediaItem { group.primaryItem }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -51,13 +53,16 @@ struct IngestGridItemView: View {
                                 in: Capsule()
                             )
                     }
-                    if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
+                    if let rawBadge = group.formatBadge {
                         Text(rawBadge)
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
+                            .background(
+                                group.isRawJpegPair ? Color.indigo.opacity(0.85) : Color.black.opacity(0.65),
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
                     }
                 }
                 .padding(7)
@@ -96,7 +101,7 @@ struct IngestGridItemView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Text(MediaKind.formatFileSize(item.fileSize))
+                    Text(MediaKind.formatFileSize(group.combinedFileSize))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }

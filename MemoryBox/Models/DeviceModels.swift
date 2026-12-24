@@ -150,6 +150,36 @@ struct DeviceMediaItem: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Represents a visual unit in `IngestView`: either a single media file or a paired JPEG/HEIC + RAW shot.
+struct IngestDisplayGroup: Identifiable, Hashable, Sendable {
+    var id: String { primaryItem.id }
+    let primaryItem: DeviceMediaItem
+    let pairedRawItem: DeviceMediaItem?
+
+    var allItems: [DeviceMediaItem] {
+        if let pairedRawItem {
+            return [primaryItem, pairedRawItem]
+        }
+        return [primaryItem]
+    }
+
+    var isRawJpegPair: Bool {
+        pairedRawItem != nil
+    }
+
+    var combinedFileSize: Int64 {
+        primaryItem.fileSize + (pairedRawItem?.fileSize ?? 0)
+    }
+
+    var formatBadge: String? {
+        if let raw = pairedRawItem {
+            let rawExt = (raw.filename as NSString).pathExtension.uppercased()
+            return "\(rawExt)+JPG"
+        }
+        return MediaKind.rawFormatBadge(filename: primaryItem.filename)
+    }
+}
+
 enum ImportKeyBuilder {
     static func makeKey(filename: String, fileSize: Int64, captureDate: Date?) -> String {
         let normalizedName = filename.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

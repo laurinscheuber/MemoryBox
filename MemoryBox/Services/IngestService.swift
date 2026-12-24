@@ -61,6 +61,7 @@ final class IngestService {
         itemsToImport: [DeviceMediaItem],
         newlyIgnoredItems: [DeviceMediaItem],
         targetFolderURL: URL,
+        timezoneOffsetHours: Int = 0,
         deviceMonitor: DeviceMonitorService,
         tripStore: TripStore,
         onProgress: @escaping @MainActor (IngestProgress) -> Void
@@ -104,6 +105,7 @@ final class IngestService {
                         item: item,
                         sourceURL: sourceURL,
                         targetFolderURL: targetFolderURL,
+                        timezoneOffsetHours: timezoneOffsetHours,
                         onVerifying: {
                             onProgress(
                                 IngestProgress(
@@ -121,6 +123,7 @@ final class IngestService {
                         cameraFile: cameraFile,
                         stagingRoot: stagingRoot,
                         targetFolderURL: targetFolderURL,
+                        timezoneOffsetHours: timezoneOffsetHours,
                         onVerifying: {
                             onProgress(
                                 IngestProgress(
@@ -207,15 +210,17 @@ final class IngestService {
         item: DeviceMediaItem,
         sourceURL: URL,
         targetFolderURL: URL,
+        timezoneOffsetHours: Int,
         onVerifying: @escaping @MainActor () -> Void
     ) async throws -> CopiedMediaFile {
-        let captureDate: Date
+        let baseDate: Date
         if let existing = item.captureDate {
-            captureDate = existing
+            baseDate = existing
         } else {
             let meta = await MetadataService.extractMetadata(for: sourceURL, kind: item.mediaKind)
-            captureDate = meta.captureDate ?? MetadataService.fallbackFileDate(for: sourceURL) ?? Date()
+            baseDate = meta.captureDate ?? MetadataService.fallbackFileDate(for: sourceURL) ?? Date()
         }
+        let captureDate = baseDate.addingTimeInterval(TimeInterval(timezoneOffsetHours) * 3600)
 
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
@@ -299,6 +304,7 @@ final class IngestService {
         cameraFile: ICCameraFile,
         stagingRoot: URL,
         targetFolderURL: URL,
+        timezoneOffsetHours: Int,
         onVerifying: @escaping @MainActor () -> Void
     ) async throws -> CopiedMediaFile {
         if isCancelRequested || Task.isCancelled {
@@ -345,7 +351,8 @@ final class IngestService {
 
         // Read authoritative EXIF/QuickTime date from the downloaded file
         let metadata = await MetadataService.extractMetadata(for: downloadedURL, kind: item.mediaKind)
-        let captureDate = metadata.captureDate ?? item.captureDate ?? Date()
+        let baseDate = metadata.captureDate ?? item.captureDate ?? Date()
+        let captureDate = baseDate.addingTimeInterval(TimeInterval(timezoneOffsetHours) * 3600)
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
 

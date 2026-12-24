@@ -17,17 +17,17 @@ struct IngestView: View {
         deviceMonitor.items(for: device.id)
     }
 
-    private var visibleItems: [DeviceMediaItem] {
-        viewModel.filteredItems(from: allItems, tripStore: tripStore)
+    private var visibleGroups: [IngestDisplayGroup] {
+        viewModel.filteredGroups(from: allItems, tripStore: tripStore)
     }
 
     private var counts: (importCount: Int, deleteCount: Int, skipNewCount: Int, newCount: Int) {
         viewModel.counts(for: allItems, tripStore: tripStore)
     }
 
-    private var lightboxItem: DeviceMediaItem? {
+    private var lightboxGroup: IngestDisplayGroup? {
         guard let id = viewModel.lightboxItemID else { return nil }
-        return visibleItems.first { $0.id == id }
+        return visibleGroups.first { $0.id == id }
     }
 
     var body: some View {
@@ -53,26 +53,40 @@ struct IngestView: View {
                 shortcutLegendBar
             }
 
-            if let currentItem = lightboxItem {
-                let currentIndex = visibleItems.firstIndex(where: { $0.id == currentItem.id }) ?? 0
+            if let currentGroup = lightboxGroup {
+                let currentIndex = visibleGroups.firstIndex(where: { $0.id == currentGroup.id }) ?? 0
+                let nextGroup = (currentIndex + 1 < visibleGroups.count) ? visibleGroups[currentIndex + 1] : nil
                 IngestLightboxView(
-                    item: currentItem,
+                    group: currentGroup,
+                    compareGroup: nextGroup,
                     index: currentIndex,
-                    totalCount: visibleItems.count,
-                    decision: viewModel.decision(for: currentItem, tripStore: tripStore),
-                    historyStatus: tripStore.historyStatus(for: currentItem.importKey),
+                    totalCount: visibleGroups.count,
+                    decision: viewModel.decision(for: currentGroup.primaryItem, tripStore: tripStore),
+                    compareDecision: nextGroup.map { viewModel.decision(for: $0.primaryItem, tripStore: tripStore) },
+                    historyStatus: viewModel.historyStatus(for: currentGroup, tripStore: tripStore),
+                    isCompareMode: $viewModel.isCompareMode,
+                    autoAdvanceOnCull: $viewModel.autoAdvanceOnCull,
                     deviceMonitor: deviceMonitor,
                     onDecisionChange: { newDecision in
-                        viewModel.setDecision(newDecision, for: currentItem.id)
+                        viewModel.setDecision(newDecision, for: currentGroup)
+                        if viewModel.autoAdvanceOnCull {
+                            viewModel.moveSelection(by: 1, in: visibleGroups)
+                        }
+                    },
+                    onCompareDecisionChange: { newDecision in
+                        if let nextGroup {
+                            viewModel.setDecision(newDecision, for: nextGroup)
+                        }
                     },
                     onPrevious: {
-                        viewModel.moveSelection(by: -1, in: visibleItems)
+                        viewModel.moveSelection(by: -1, in: visibleGroups)
                     },
                     onNext: {
-                        viewModel.moveSelection(by: 1, in: visibleItems)
+                        viewModel.moveSelection(by: 1, in: visibleGroups)
                     },
                     onClose: {
                         viewModel.lightboxItemID = nil
+                        viewModel.isCompareMode = false
                     }
                 )
                 .transition(.opacity)
@@ -81,15 +95,21 @@ struct IngestView: View {
         }
         .onAppear {
             viewModel.syncDecisions(for: allItems, tripStore: tripStore)
-            viewModel.ensureValidSelection(in: visibleItems)
+            viewModel.ensureValidSelection(in: visibleGroups)
         }
         .onChange(of: allItems) { _, newItems in
             viewModel.syncDecisions(for: newItems, tripStore: tripStore)
-            viewModel.ensureValidSelection(in: visibleItems)
+            viewModel.ensureValidSelection(in: visibleGroups)
         }
         .onChange(of: viewModel.filter) { _, _ in
-            viewModel.ensureValidSelection(in: visibleItems)
-            if let openID = viewModel.lightboxItemID, !visibleItems.contains(where: { $0.id == openID }) {
+            viewModel.ensureValidSelection(in: visibleGroups)
+            if let openID = viewModel.lightboxItemID, !visibleGroups.contains(where: { $0.id == openID }) {
+                viewModel.lightboxItemID = nil
+            }
+        }
+        .onChange(of: viewModel.groupRawWithJpeg) { _, _ in
+            viewModel.ensureValidSelection(in: visibleGroups)
+            if let openID = viewModel.lightboxItemID, !visibleGroups.contains(where: { $0.id == openID }) {
                 viewModel.lightboxItemID = nil
             }
         }
@@ -343,40 +363,59 @@ struct IngestView: View {
     // MARK: - Filter Bar
 
     private var filterBar: some View {
-        HStack(spacing: 12) {
-            Picker("Filter", selection: $viewModel.filter) {
-                ForEach(IngestFilter.allCases) { option in
-                    Text(option.label).tag(option)
+            HStack(spacing: 12) {
+                Picker("Filter", selection: $viewModel.filter) {
+                    ForEach(IngestFilter.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 390)
+
+                Toggle("RAW+JPG bündeln", isOn: $viewModel.groupRawWithJpeg)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Paart zusammengehörige JPEG- und RAW-Aufnahmen (z. B. Nikon NEF+JPG) auf einer Kachel")
+
+                Toggle("Auto-Weiter", isOn: $viewModel.autoAdvanceOnCull)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
+
+                Picker("Zeitversatz", selection: $viewModel.timezoneOffsetHours) {
+                    ForEach(-12...12, id: \.self) { hours in
+                        Text(hours == 0 ? "Zeit: 0 h" : String(format: "Zeit: %+d h", hours)).tag(hours)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 112)
+                .help("Optionale Zeitzonen-Korrektur beim Import (z. B. +1 h für Südafrika-Zeit)")
+
+                Spacer()
+
+                Text("\(visibleGroups.count) angezeigt")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Menu {
+                    Button("Alle sichtbaren auf «Importieren» setzen") {
+                        viewModel.setDecisionForAllGroups(.importItem, groups: visibleGroups)
+                    }
+                    Button("Alle sichtbaren auf «Überspringen» setzen") {
+                        viewModel.setDecisionForAllGroups(.skip, groups: visibleGroups)
+                    }
+                    Divider()
+                    Button("Alle sichtbaren auf «Auf Kamera löschen» setzen", role: .destructive) {
+                        viewModel.setDecisionForAllGroups(.deleteFromDevice, groups: visibleGroups)
+                    }
+                } label: {
+                    Label("Auswahl", systemImage: "checklist")
+                        .font(.subheadline)
+                }
+                .menuStyle(.borderedButton)
+                .disabled(visibleGroups.isEmpty || viewModel.isExecuting)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 420)
-
-            Spacer()
-
-            Text("\(visibleItems.count) angezeigt")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Menu {
-                Button("Alle sichtbaren auf «Importieren» setzen") {
-                    viewModel.setDecisionForAll(.importItem, items: visibleItems)
-                }
-                Button("Alle sichtbaren auf «Überspringen» setzen") {
-                    viewModel.setDecisionForAll(.skip, items: visibleItems)
-                }
-                Divider()
-                Button("Alle sichtbaren auf «Auf Kamera löschen» setzen", role: .destructive) {
-                    viewModel.setDecisionForAll(.deleteFromDevice, items: visibleItems)
-                }
-            } label: {
-                Label("Auswahl", systemImage: "checklist")
-                    .font(.subheadline)
-            }
-            .menuStyle(.borderedButton)
-            .disabled(visibleItems.isEmpty || viewModel.isExecuting)
-        }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
@@ -397,7 +436,7 @@ struct IngestView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if visibleItems.isEmpty {
+        } else if visibleGroups.isEmpty {
             ContentUnavailableView {
                 Label(
                     viewModel.filter == .onlyNew ? "Keine neuen Dateien" : "Keine passenden Dateien",
@@ -431,23 +470,26 @@ struct IngestView: View {
                 ScrollViewReader { scrollProxy in
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: gridSpacing) {
-                            ForEach(visibleItems) { item in
+                            ForEach(visibleGroups) { group in
                                 IngestGridItemView(
-                                    item: item,
-                                    decision: viewModel.decision(for: item, tripStore: tripStore),
-                                    historyStatus: tripStore.historyStatus(for: item.importKey),
-                                    isSelected: viewModel.selectedItemID == item.id,
+                                    group: group,
+                                    decision: viewModel.decision(for: group.primaryItem, tripStore: tripStore),
+                                    historyStatus: viewModel.historyStatus(for: group, tripStore: tripStore),
+                                    isSelected: viewModel.selectedItemID == group.id,
                                     deviceMonitor: deviceMonitor,
                                     onSelectAndPreview: {
-                                        viewModel.selectedItemID = item.id
-                                        viewModel.lightboxItemID = item.id
+                                        viewModel.selectedItemID = group.id
+                                        viewModel.lightboxItemID = group.id
                                     },
                                     onDecisionChange: { newDecision in
-                                        viewModel.selectedItemID = item.id
-                                        viewModel.setDecision(newDecision, for: item.id)
+                                        viewModel.selectedItemID = group.id
+                                        viewModel.setDecision(newDecision, for: group)
+                                        if viewModel.autoAdvanceOnCull {
+                                            viewModel.moveSelection(by: 1, in: visibleGroups)
+                                        }
                                     }
                                 )
-                                .id(item.id)
+                                .id(group.id)
                             }
                         }
                         .padding(18)
@@ -475,6 +517,7 @@ struct IngestView: View {
         HStack(spacing: 16) {
             shortcutBadge("← ↑ ↓ →", "Navigieren")
             shortcutBadge("Leertaste", "Grossvorschau")
+            shortcutBadge("C", "Vergleichen")
             shortcutBadge("K", "Importieren")
             shortcutBadge("X", "Löschen")
             shortcutBadge("S", "Überspringen")
@@ -514,39 +557,46 @@ struct IngestView: View {
     // MARK: - Keyboard Handling
 
     private func handleKeyCommand(_ command: KeyCommand) -> Bool {
-        guard !visibleItems.isEmpty else { return false }
+        guard !visibleGroups.isEmpty else { return false }
         let isLightboxOpen = viewModel.lightboxItemID != nil
 
         switch command {
         case .leftArrow:
-            viewModel.moveSelection(by: -1, in: visibleItems)
+            viewModel.moveSelection(by: -1, in: visibleGroups)
             return true
         case .rightArrow:
-            viewModel.moveSelection(by: 1, in: visibleItems)
+            viewModel.moveSelection(by: 1, in: visibleGroups)
             return true
         case .upArrow:
-            viewModel.moveSelection(by: isLightboxOpen ? -1 : -gridColumnCount, in: visibleItems)
+            viewModel.moveSelection(by: isLightboxOpen ? -1 : -gridColumnCount, in: visibleGroups)
             return true
         case .downArrow:
-            viewModel.moveSelection(by: isLightboxOpen ? 1 : gridColumnCount, in: visibleItems)
+            viewModel.moveSelection(by: isLightboxOpen ? 1 : gridColumnCount, in: visibleGroups)
             return true
         case .space:
-            viewModel.toggleLightbox(in: visibleItems)
+            viewModel.toggleLightbox(in: visibleGroups)
             return true
         case .escape:
             if isLightboxOpen {
                 viewModel.lightboxItemID = nil
+                viewModel.isCompareMode = false
+                return true
+            }
+            return false
+        case .character("c"):
+            if isLightboxOpen {
+                viewModel.isCompareMode.toggle()
                 return true
             }
             return false
         case .character("k"):
-            viewModel.applyDecisionToSelection(.importItem, in: visibleItems)
+            viewModel.applyDecisionToSelection(.importItem, in: visibleGroups)
             return true
         case .character("x"):
-            viewModel.applyDecisionToSelection(.deleteFromDevice, in: visibleItems)
+            viewModel.applyDecisionToSelection(.deleteFromDevice, in: visibleGroups)
             return true
         case .character("s"):
-            viewModel.applyDecisionToSelection(.skip, in: visibleItems)
+            viewModel.applyDecisionToSelection(.skip, in: visibleGroups)
             return true
         default:
             return false

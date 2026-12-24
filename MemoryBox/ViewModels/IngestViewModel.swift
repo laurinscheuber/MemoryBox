@@ -5,6 +5,8 @@ import Observation
 @Observable
 final class IngestViewModel {
     private static let applePhotosToggleDefaultsKey = "MemoryBox.alsoImportToApplePhotos"
+    private static let groupRawDefaultsKey = "MemoryBox.groupRawWithJpeg"
+    private static let autoAdvanceDefaultsKey = "MemoryBox.autoAdvanceOnCull"
 
     var filter: IngestFilter = .onlyNew
     var deleteImportedAfterVerify: Bool = false
@@ -13,8 +15,20 @@ final class IngestViewModel {
             UserDefaults.standard.set(alsoImportToApplePhotos, forKey: Self.applePhotosToggleDefaultsKey)
         }
     }
+    var groupRawWithJpeg: Bool = (UserDefaults.standard.object(forKey: IngestViewModel.groupRawDefaultsKey) as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(groupRawWithJpeg, forKey: Self.groupRawDefaultsKey)
+        }
+    }
+    var autoAdvanceOnCull: Bool = UserDefaults.standard.bool(forKey: IngestViewModel.autoAdvanceDefaultsKey) {
+        didSet {
+            UserDefaults.standard.set(autoAdvanceOnCull, forKey: Self.autoAdvanceDefaultsKey)
+        }
+    }
+    var timezoneOffsetHours: Int = 0
     var selectedItemID: String?
     var lightboxItemID: String?
+    var isCompareMode: Bool = false
 
     private(set) var decisionsByItemID: [String: IngestDecision] = [:]
     private(set) var isExecuting: Bool = false
@@ -53,10 +67,96 @@ final class IngestViewModel {
         decisionsByItemID[itemID] = decision
     }
 
+    func setDecision(_ decision: IngestDecision, for group: IngestDisplayGroup) {
+        for item in group.allItems {
+            decisionsByItemID[item.id] = decision
+        }
+    }
+
+    func setDecisionForAllGroups(_ decision: IngestDecision, groups: [IngestDisplayGroup]) {
+        for group in groups {
+            setDecision(decision, for: group)
+        }
+    }
+
     func setDecisionForAll(_ decision: IngestDecision, items: [DeviceMediaItem]) {
         for item in items {
             decisionsByItemID[item.id] = decision
         }
+    }
+
+    func historyStatus(for group: IngestDisplayGroup, tripStore: TripStore) -> DeviceHistoryStatus {
+        let primaryStatus = tripStore.historyStatus(for: group.primaryItem.importKey)
+        if let raw = group.pairedRawItem {
+            let rawStatus = tripStore.historyStatus(for: raw.importKey)
+            if primaryStatus == .new || rawStatus == .new {
+                return .new
+            }
+        }
+        return primaryStatus
+    }
+
+    func filteredGroups(from allItems: [DeviceMediaItem], tripStore: TripStore) -> [IngestDisplayGroup] {
+        let filtered = filteredItems(from: allItems, tripStore: tripStore)
+        guard groupRawWithJpeg else {
+            return filtered.map { IngestDisplayGroup(primaryItem: $0, pairedRawItem: nil) }
+        }
+
+        var jpegByKey: [String: DeviceMediaItem] = [:]
+        var rawByKey: [String: DeviceMediaItem] = [:]
+        var orderedKeys: [String] = []
+        var seenKeys = Set<String>()
+        var nonGrouped: [(order: Int, item: DeviceMediaItem)] = []
+        var keyOrder: [String: Int] = [:]
+
+        for (index, item) in filtered.enumerated() {
+            guard item.mediaKind == .photo else {
+                nonGrouped.append((index, item))
+                continue
+            }
+            let key = Self.pairKey(for: item)
+            if seenKeys.insert(key).inserted {
+                orderedKeys.append(key)
+                keyOrder[key] = index
+            }
+            if item.isRaw {
+                if rawByKey[key] == nil {
+                    rawByKey[key] = item
+                } else {
+                    nonGrouped.append((index, item))
+                }
+            } else {
+                if jpegByKey[key] == nil {
+                    jpegByKey[key] = item
+                } else {
+                    nonGrouped.append((index, item))
+                }
+            }
+        }
+
+        var indexedGroups: [(order: Int, group: IngestDisplayGroup)] = []
+        for key in orderedKeys {
+            let order = keyOrder[key] ?? 0
+            if let jpeg = jpegByKey[key] {
+                indexedGroups.append((order, IngestDisplayGroup(primaryItem: jpeg, pairedRawItem: rawByKey[key])))
+            } else if let raw = rawByKey[key] {
+                indexedGroups.append((order, IngestDisplayGroup(primaryItem: raw, pairedRawItem: nil)))
+            }
+        }
+        for entry in nonGrouped {
+            indexedGroups.append((entry.order, IngestDisplayGroup(primaryItem: entry.item, pairedRawItem: nil)))
+        }
+
+        indexedGroups.sort { $0.order < $1.order }
+        return indexedGroups.map(\.group)
+    }
+
+    private static func pairKey(for item: DeviceMediaItem) -> String {
+        let ns = item.filename as NSString
+        let stem = ns.deletingPathExtension.lowercased()
+        let folderPart = item.sourceURL?.deletingLastPathComponent().path.lowercased() ?? item.deviceID
+        let dayPart = item.captureDate.map(DateFormatters.dayKey(from:)) ?? "nodate"
+        return "\(folderPart)|\(dayPart)|\(stem)"
     }
 
     func filteredItems(from allItems: [DeviceMediaItem], tripStore: TripStore) -> [DeviceMediaItem] {
@@ -98,52 +198,58 @@ final class IngestViewModel {
 
     // MARK: - Selection & Keyboard Navigation
 
-    func ensureValidSelection(in visibleItems: [DeviceMediaItem]) {
-        if let current = selectedItemID, visibleItems.contains(where: { $0.id == current }) {
+    func ensureValidSelection(in visibleGroups: [IngestDisplayGroup]) {
+        if let current = selectedItemID, visibleGroups.contains(where: { $0.id == current }) {
             return
         }
-        selectedItemID = visibleItems.first?.id
+        selectedItemID = visibleGroups.first?.id
     }
 
-    func moveSelection(by delta: Int, in visibleItems: [DeviceMediaItem]) {
-        guard !visibleItems.isEmpty else {
+    func moveSelection(by delta: Int, in visibleGroups: [IngestDisplayGroup]) {
+        guard !visibleGroups.isEmpty else {
             selectedItemID = nil
             lightboxItemID = nil
             return
         }
 
         let currentID = lightboxItemID ?? selectedItemID
-        let currentIndex = visibleItems.firstIndex { $0.id == currentID } ?? -1
+        let currentIndex = visibleGroups.firstIndex { $0.id == currentID } ?? -1
         let nextIndex: Int
         if currentIndex < 0 {
             nextIndex = 0
         } else {
-            nextIndex = max(0, min(visibleItems.count - 1, currentIndex + delta))
+            nextIndex = max(0, min(visibleGroups.count - 1, currentIndex + delta))
         }
-        let targetID = visibleItems[nextIndex].id
+        let targetID = visibleGroups[nextIndex].id
         selectedItemID = targetID
         if lightboxItemID != nil {
             lightboxItemID = targetID
         }
     }
 
-    func toggleLightbox(in visibleItems: [DeviceMediaItem]) {
+    func toggleLightbox(in visibleGroups: [IngestDisplayGroup]) {
         if lightboxItemID != nil {
             lightboxItemID = nil
+            isCompareMode = false
             return
         }
-        if let selected = selectedItemID, visibleItems.contains(where: { $0.id == selected }) {
+        if let selected = selectedItemID, visibleGroups.contains(where: { $0.id == selected }) {
             lightboxItemID = selected
-        } else if let first = visibleItems.first {
+        } else if let first = visibleGroups.first {
             selectedItemID = first.id
             lightboxItemID = first.id
         }
     }
 
-    func applyDecisionToSelection(_ decision: IngestDecision, in visibleItems: [DeviceMediaItem]) {
-        guard let targetID = lightboxItemID ?? selectedItemID ?? visibleItems.first?.id else { return }
+    func applyDecisionToSelection(_ decision: IngestDecision, in visibleGroups: [IngestDisplayGroup]) {
+        guard let targetID = lightboxItemID ?? selectedItemID ?? visibleGroups.first?.id,
+              let group = visibleGroups.first(where: { $0.id == targetID })
+        else { return }
         selectedItemID = targetID
-        setDecision(decision, for: targetID)
+        setDecision(decision, for: group)
+        if autoAdvanceOnCull {
+            moveSelection(by: 1, in: visibleGroups)
+        }
     }
 
     // MARK: - Action Execution Pipeline
@@ -211,6 +317,7 @@ final class IngestViewModel {
         isExecuting = true
         let deleteAfterVerify = deleteImportedAfterVerify
         let shouldUploadToApplePhotos = alsoImportToApplePhotos
+        let tzOffset = timezoneOffsetHours
         activeApplePhotosService = applePhotos
 
         executionTask = Task { [weak self] in
@@ -219,6 +326,7 @@ final class IngestViewModel {
                 itemsToImport: itemsToImport,
                 newlyIgnoredItems: newlyIgnored,
                 targetFolderURL: targetFolderURL,
+                timezoneOffsetHours: tzOffset,
                 deviceMonitor: deviceMonitor,
                 tripStore: tripStore
             ) { progress in
