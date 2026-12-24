@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 @MainActor
 @Observable
@@ -56,7 +57,154 @@ final class TripStore {
     }
 
     var geotaggedItems: [LibraryMediaItem] {
-        libraryItems.filter { $0.exif.latitude != nil && $0.exif.longitude != nil }
+        libraryItems.filter {
+            guard let lat = $0.exif.latitude, let lon = $0.exif.longitude else { return false }
+            return abs(lat) > 0.0001 || abs(lon) > 0.0001
+        }
+    }
+
+    var chronologicalDayGroups: [DayGroup] {
+        let grouped = Dictionary(grouping: libraryItems) { $0.dayKey }
+        return grouped.keys.sorted().map { dayKey in
+            let items = (grouped[dayKey] ?? []).sorted { lhs, rhs in
+                if lhs.captureDate != rhs.captureDate { return lhs.captureDate < rhs.captureDate }
+                return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+            }
+            return DayGroup(
+                dayKey: dayKey,
+                date: DateFormatters.date(fromDayKey: dayKey),
+                formattedDate: DateFormatters.swissDayHeader(fromDayKey: dayKey),
+                items: items
+            )
+        }
+    }
+
+    /// Chronological list of trip days that have coordinates (either via day pin / geocoded location or via EXIF/Apple Photos GPS).
+    var mapDayStops: [TripMapDayStop] {
+        var stops: [TripMapDayStop] = []
+        let allDays = chronologicalDayGroups
+        var seenDayKeys = Set<String>()
+
+        for (index, group) in allDays.enumerated() {
+            seenDayKeys.insert(group.dayKey)
+            let meta = dayMetadata(for: group.dayKey)
+
+            if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude {
+                stops.append(
+                    TripMapDayStop(
+                        dayKey: group.dayKey,
+                        dayNumber: index + 1,
+                        formattedDate: group.formattedDate,
+                        locationName: meta.location,
+                        title: meta.title,
+                        latitude: lat,
+                        longitude: lon,
+                        isFromDayPin: true,
+                        items: group.items
+                    )
+                )
+            } else {
+                let gpsItems = group.items.filter {
+                    guard let lat = $0.exif.latitude, let lon = $0.exif.longitude else { return false }
+                    return abs(lat) > 0.0001 || abs(lon) > 0.0001
+                }
+                if !gpsItems.isEmpty {
+                    let avgLat = gpsItems.compactMap(\.exif.latitude).reduce(0, +) / Double(gpsItems.count)
+                    let avgLon = gpsItems.compactMap(\.exif.longitude).reduce(0, +) / Double(gpsItems.count)
+                    stops.append(
+                        TripMapDayStop(
+                            dayKey: group.dayKey,
+                            dayNumber: index + 1,
+                            formattedDate: group.formattedDate,
+                            locationName: meta.location,
+                            title: meta.title,
+                            latitude: avgLat,
+                            longitude: avgLon,
+                            isFromDayPin: false,
+                            items: group.items
+                        )
+                    )
+                }
+            }
+        }
+
+        // Also include days that only exist in metadata with saved coordinates
+        for dayKey in tripData.days.keys.sorted() where !seenDayKeys.contains(dayKey) {
+            let meta = dayMetadata(for: dayKey)
+            if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude {
+                stops.append(
+                    TripMapDayStop(
+                        dayKey: dayKey,
+                        dayNumber: stops.count + 1,
+                        formattedDate: DateFormatters.swissDayHeader(fromDayKey: dayKey),
+                        locationName: meta.location,
+                        title: meta.title,
+                        latitude: lat,
+                        longitude: lon,
+                        isFromDayPin: true,
+                        items: []
+                    )
+                )
+            }
+        }
+
+        return stops.sorted { $0.dayKey < $1.dayKey }
+    }
+
+    var unmappedDayGroups: [DayGroup] {
+        let mappedKeys = Set(mapDayStops.map(\.dayKey))
+        return chronologicalDayGroups.filter { !mappedKeys.contains($0.dayKey) }
+    }
+
+    var mapBadgeCount: Int {
+        let stopCount = mapDayStops.count
+        if stopCount > 0 { return stopCount }
+        return geotaggedItems.count
+    }
+
+    /// Resolves the active trip's profile / cover picture: explicit custom image -> chosen trip photo -> first favorite photo -> first photo.
+    var effectiveCoverImageURL: URL? {
+        let fm = FileManager.default
+        if let customPath = tripData.coverCustomImagePath,
+           !customPath.isEmpty,
+           fm.fileExists(atPath: customPath)
+        {
+            return URL(fileURLWithPath: customPath)
+        }
+        if let relPath = tripData.coverImageRelativePath,
+           !relPath.isEmpty,
+           let root = targetFolderURL
+        {
+            let url = root.appendingPathComponent(relPath, isDirectory: false)
+            if fm.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        if let firstFavPhoto = libraryItems.first(where: { $0.mediaKind == .photo && isFavorite(relativePath: $0.relativePath) }) {
+            return firstFavPhoto.url
+        }
+        if let firstPhoto = libraryItems.first(where: { $0.mediaKind == .photo }) {
+            return firstPhoto.url
+        }
+        return libraryItems.first?.url
+    }
+
+    var hasCustomCoverImage: Bool {
+        (tripData.coverCustomImagePath?.isEmpty == false)
+            || (tripData.coverImageRelativePath?.isEmpty == false)
+    }
+
+    var tripDateRangeText: String? {
+        guard let first = chronologicalDayGroups.first?.date,
+              let last = chronologicalDayGroups.last?.date
+        else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "de_CH")
+        formatter.dateFormat = "d. MMM yyyy"
+        let firstStr = formatter.string(from: first)
+        let lastStr = formatter.string(from: last)
+        return firstStr == lastStr ? firstStr : "\(firstStr) – \(lastStr)"
     }
 
     var dataFileURL: URL? {
@@ -246,6 +394,66 @@ final class TripStore {
         flushSaveImmediately()
     }
 
+    // MARK: - Trip Profile / Cover Picture
+
+    func setTripCoverItem(_ item: LibraryMediaItem) {
+        tripData.coverCustomImagePath = nil
+        tripData.coverImageRelativePath = item.relativePath
+        flushSaveImmediately()
+        syncActiveTripCoverCache()
+    }
+
+    func chooseTripCoverFromDisk() {
+        let panel = NSOpenPanel()
+        panel.title = "Titelbild für «\(targetFolderName)» wählen"
+        panel.message = "Wähle ein Foto als Profil- & Titelbild für diese Reise. Die App-Farben passen sich automatisch daran an."
+        panel.prompt = "Als Titelbild verwenden"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.image]
+        if let root = targetFolderURL {
+            panel.directoryURL = root
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            if let root = targetFolderURL {
+                let rootPath = root.standardizedFileURL.path + "/"
+                let chosenPath = url.standardizedFileURL.path
+                if chosenPath.hasPrefix(rootPath) {
+                    tripData.coverCustomImagePath = nil
+                    tripData.coverImageRelativePath = String(chosenPath.dropFirst(rootPath.count))
+                } else {
+                    tripData.coverImageRelativePath = nil
+                    tripData.coverCustomImagePath = chosenPath
+                }
+            } else {
+                tripData.coverImageRelativePath = nil
+                tripData.coverCustomImagePath = url.standardizedFileURL.path
+            }
+            flushSaveImmediately()
+            syncActiveTripCoverCache()
+        }
+    }
+
+    func resetTripCoverToAutomatic() {
+        tripData.coverImageRelativePath = nil
+        tripData.coverCustomImagePath = nil
+        flushSaveImmediately()
+        syncActiveTripCoverCache()
+    }
+
+    func syncActiveTripCoverCache() {
+        guard let activeTripID,
+              let idx = savedTrips.firstIndex(where: { $0.id == activeTripID })
+        else { return }
+        let resolvedPath = effectiveCoverImageURL?.path
+        if savedTrips[idx].coverImagePath != resolvedPath {
+            savedTrips[idx].coverImagePath = resolvedPath
+            persistSavedTrips()
+        }
+    }
+
     private func persistSavedTrips() {
         if let data = try? JSONEncoder().encode(savedTrips) {
             UserDefaults.standard.set(data, forKey: Self.savedTripsDefaultsKey)
@@ -389,11 +597,28 @@ final class TripStore {
         flushSaveImmediately()
     }
 
-    func recordApplePhotosPulled(assetID: String, relativePath: String, importKey: String) {
+    func recordApplePhotosPulled(
+        assetID: String,
+        relativePath: String,
+        importKey: String,
+        latitude: Double? = nil,
+        longitude: Double? = nil
+    ) {
         var changed = false
         if applePhotosPulledAssetIDSet.insert(assetID).inserted { changed = true }
         if applePhotosSyncedPathSet.insert(relativePath).inserted { changed = true }
         if importedKeySet.insert(importKey).inserted { changed = true }
+
+        if let latitude, let longitude, abs(latitude) > 0.0001 || abs(longitude) > 0.0001 {
+            var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+            if meta.customLatitude != latitude || meta.customLongitude != longitude {
+                meta.customLatitude = latitude
+                meta.customLongitude = longitude
+                tripData.items[relativePath] = meta
+                changed = true
+            }
+        }
+
         guard changed else { return }
         tripData.applePhotosPulledAssetIDs = applePhotosPulledAssetIDSet.sorted()
         tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
@@ -473,7 +698,54 @@ final class TripStore {
         var meta = tripData.days[dayKey] ?? DayMetadata()
         guard meta.location != location else { return }
         meta.location = location
+        if location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            meta.latitude = nil
+            meta.longitude = nil
+        }
         storeDayMetadata(meta, for: dayKey)
+    }
+
+    func updateDayCoordinates(latitude: Double?, longitude: Double?, for dayKey: String) {
+        var meta = tripData.days[dayKey] ?? DayMetadata()
+        guard meta.latitude != latitude || meta.longitude != longitude else { return }
+        meta.latitude = latitude
+        meta.longitude = longitude
+        storeDayMetadata(meta, for: dayKey)
+    }
+
+    func setDayLocationAndCoordinates(
+        location: String,
+        latitude: Double?,
+        longitude: Double?,
+        for dayKey: String
+    ) {
+        var meta = tripData.days[dayKey] ?? DayMetadata()
+        meta.location = location
+        meta.latitude = latitude
+        meta.longitude = longitude
+        storeDayMetadata(meta, for: dayKey)
+    }
+
+    /// Automatically geocodes any trip days that have a written location name but no saved map coordinates yet.
+    func autoGeocodeUnmappedDays() async -> Int {
+        let candidates: [(dayKey: String, location: String)] = unmappedDayGroups.compactMap { group in
+            let meta = dayMetadata(for: group.dayKey)
+            let trimmed = meta.location.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !meta.hasCoordinates else { return nil }
+            return (group.dayKey, trimmed)
+        }
+        guard !candidates.isEmpty else { return 0 }
+
+        var resolvedCount = 0
+        for candidate in candidates {
+            if Task.isCancelled { break }
+            if let match = await LocationLookupService.geocodePlaceName(candidate.location) {
+                updateDayCoordinates(latitude: match.latitude, longitude: match.longitude, for: candidate.dayKey)
+                resolvedCount += 1
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        return resolvedCount
     }
 
     func updateDayTitle(_ title: String, for dayKey: String) {
@@ -528,6 +800,32 @@ final class TripStore {
         storeItemMetadata(meta, for: relativePath)
     }
 
+    func updateItemCoordinates(latitude: Double?, longitude: Double?, for relativePath: String) {
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        meta.customLatitude = latitude
+        meta.customLongitude = longitude
+        storeItemMetadata(meta, for: relativePath)
+
+        if let idx = libraryItems.firstIndex(where: { $0.relativePath == relativePath }) {
+            let current = libraryItems[idx]
+            var updatedExif = current.exif
+            updatedExif.latitude = latitude
+            updatedExif.longitude = longitude
+            libraryItems[idx] = LibraryMediaItem(
+                id: current.id,
+                relativePath: current.relativePath,
+                url: current.url,
+                filename: current.filename,
+                fileSize: current.fileSize,
+                mediaKind: current.mediaKind,
+                isRaw: current.isRaw,
+                captureDate: current.captureDate,
+                dayKey: current.dayKey,
+                exif: updatedExif
+            )
+        }
+    }
+
     /// Migrates item metadata and Apple Photos sync tracking when a file is moved to a corrected `YYYY-MM-DD/` day folder.
     func migrateItemAfterDateCorrection(
         oldRelativePath: String,
@@ -575,11 +873,26 @@ final class TripStore {
 
         isScanningLibrary = true
         let customDatesSnapshot: [String: Date] = tripData.items.compactMapValues(\.customCaptureDate)
+        var customCoordsSnapshot: [String: (lat: Double, lon: Double)] = [:]
+        for (path, meta) in tripData.items {
+            if let lat = meta.customLatitude, let lon = meta.customLongitude,
+               abs(lat) > 0.0001 || abs(lon) > 0.0001
+            {
+                customCoordsSnapshot[path] = (lat, lon)
+            }
+        }
+        let coordsSnapshot = customCoordsSnapshot
+
         scanTask = Task { [weak self] in
-            let scanned = await Self.performLibraryScan(rootURL: rootURL, customDates: customDatesSnapshot)
+            let scanned = await Self.performLibraryScan(
+                rootURL: rootURL,
+                customDates: customDatesSnapshot,
+                customCoordinates: coordsSnapshot
+            )
             guard !Task.isCancelled else { return }
             self?.libraryItems = scanned
             self?.isScanningLibrary = false
+            self?.syncActiveTripCoverCache()
         }
     }
 
@@ -620,7 +933,8 @@ final class TripStore {
 
     private static func performLibraryScan(
         rootURL: URL,
-        customDates: [String: Date]
+        customDates: [String: Date],
+        customCoordinates: [String: (lat: Double, lon: Double)]
     ) async -> [LibraryMediaItem] {
         let candidateFiles: [(url: URL, relativePath: String, kind: MediaKind, fileSize: Int64)] = await Task.detached(priority: .userInitiated) {
             Self.collectLibraryFiles(in: rootURL)
@@ -638,9 +952,14 @@ final class TripStore {
             for _ in 0..<min(maxConcurrency, candidateFiles.count) {
                 let candidate = candidateFiles[index]
                 let customDate = customDates[candidate.relativePath]
+                let customCoord = customCoordinates[candidate.relativePath]
                 index += 1
                 group.addTask {
-                    await Self.buildLibraryItem(candidate: candidate, customCaptureDate: customDate)
+                    await Self.buildLibraryItem(
+                        candidate: candidate,
+                        customCaptureDate: customDate,
+                        customCoordinate: customCoord
+                    )
                 }
             }
 
@@ -651,9 +970,14 @@ final class TripStore {
                 if index < candidateFiles.count, !Task.isCancelled {
                     let candidate = candidateFiles[index]
                     let customDate = customDates[candidate.relativePath]
+                    let customCoord = customCoordinates[candidate.relativePath]
                     index += 1
                     group.addTask {
-                        await Self.buildLibraryItem(candidate: candidate, customCaptureDate: customDate)
+                        await Self.buildLibraryItem(
+                            candidate: candidate,
+                            customCaptureDate: customDate,
+                            customCoordinate: customCoord
+                        )
                     }
                 }
             }
@@ -670,10 +994,15 @@ final class TripStore {
 
     private static func buildLibraryItem(
         candidate: (url: URL, relativePath: String, kind: MediaKind, fileSize: Int64),
-        customCaptureDate: Date?
+        customCaptureDate: Date?,
+        customCoordinate: (lat: Double, lon: Double)?
     ) async -> LibraryMediaItem? {
         if Task.isCancelled { return nil }
-        let exif = await MetadataService.extractMetadata(for: candidate.url, kind: candidate.kind)
+        var exif = await MetadataService.extractMetadata(for: candidate.url, kind: candidate.kind)
+        if exif.latitude == nil || exif.longitude == nil, let customCoordinate {
+            exif.latitude = customCoordinate.lat
+            exif.longitude = customCoordinate.lon
+        }
         let folderDayKey = MetadataService.parseDayKeyFromPath(relativePath: candidate.relativePath)
 
         let captureDate: Date

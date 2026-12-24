@@ -470,10 +470,15 @@ final class ApplePhotosService: NSObject {
                         assetCreationDate: asset.creationDate,
                         targetFolderURL: targetFolderURL
                     )
+                    let coord = asset.location?.coordinate
+                    let lat: Double? = (coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil
+                    let lon: Double? = (lat != nil) ? coord?.longitude : nil
                     tripStore.recordApplePhotosPulled(
                         assetID: asset.localIdentifier,
                         relativePath: result.relativePath,
-                        importKey: result.importKey
+                        importKey: result.importKey,
+                        latitude: lat,
+                        longitude: lon
                     )
                     downloaded += 1
                 } catch is CancellationError {

@@ -205,13 +205,17 @@ enum MetadataService {
         }
 
         if let gps = props[kCGImagePropertyGPSDictionary] as? [CFString: Any] {
-            if let lat = numberValue(gps[kCGImagePropertyGPSLatitude]) {
+            if let lat = numberValue(gps[kCGImagePropertyGPSLatitude]),
+               let lon = numberValue(gps[kCGImagePropertyGPSLongitude])
+            {
                 let latRef = (gps[kCGImagePropertyGPSLatitudeRef] as? String)?.uppercased() ?? "N"
-                info.latitude = latRef == "S" ? -abs(lat) : abs(lat)
-            }
-            if let lon = numberValue(gps[kCGImagePropertyGPSLongitude]) {
                 let lonRef = (gps[kCGImagePropertyGPSLongitudeRef] as? String)?.uppercased() ?? "E"
-                info.longitude = lonRef == "W" ? -abs(lon) : abs(lon)
+                let signedLat = latRef == "S" ? -abs(lat) : abs(lat)
+                let signedLon = lonRef == "W" ? -abs(lon) : abs(lon)
+                if abs(signedLat) > 0.0001 || abs(signedLon) > 0.0001 {
+                    info.latitude = signedLat
+                    info.longitude = signedLon
+                }
             }
         }
 
@@ -283,9 +287,10 @@ enum MetadataService {
                         info.cameraModel = cleaned
                     }
                 }
-            } else if keyString.contains("location") && info.latitude == nil {
+            } else if (keyString.contains("location") || keyString.contains("xyz") || item.identifier == .quickTimeMetadataLocationISO6709 || item.identifier == .quickTimeUserDataLocationISO6709) && info.latitude == nil {
                 if let iso6709 = try? await item.load(.stringValue),
-                   let coords = parseISO6709Location(iso6709)
+                   let coords = parseISO6709Location(iso6709),
+                   abs(coords.lat) > 0.0001 || abs(coords.lon) > 0.0001
                 {
                     info.latitude = coords.lat
                     info.longitude = coords.lon
@@ -455,7 +460,7 @@ enum MetadataService {
     }
 
     private static func parseISO6709Location(_ text: String) -> (lat: Double, lon: Double)? {
-        let pattern = #"([+-]\d+\.\d+)([+-]\d+\.\d+)"#
+        let pattern = #"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let latRange = Range(match.range(at: 1), in: text),

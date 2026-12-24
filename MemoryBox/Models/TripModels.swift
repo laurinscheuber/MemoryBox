@@ -5,16 +5,46 @@ struct SavedTrip: Identifiable, Codable, Hashable, Sendable {
     var name: String
     var folderPath: String
     var lastOpenedAt: Date
+    var coverImagePath: String?
 
-    init(id: UUID = UUID(), name: String, folderPath: String, lastOpenedAt: Date = Date()) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        folderPath: String,
+        lastOpenedAt: Date = Date(),
+        coverImagePath: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.folderPath = folderPath
         self.lastOpenedAt = lastOpenedAt
+        self.coverImagePath = coverImagePath
     }
 
     var folderURL: URL {
         URL(fileURLWithPath: folderPath, isDirectory: true)
+    }
+
+    var coverImageURL: URL? {
+        guard let coverImagePath, !coverImagePath.isEmpty else { return nil }
+        return URL(fileURLWithPath: coverImagePath)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case folderPath
+        case lastOpenedAt
+        case coverImagePath
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.folderPath = try container.decode(String.self, forKey: .folderPath)
+        self.lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt) ?? Date()
+        self.coverImagePath = try container.decodeIfPresent(String.self, forKey: .coverImagePath)
     }
 }
 
@@ -134,6 +164,8 @@ struct TripData: Codable, Sendable, Equatable {
     var applePhotosRawMode: ApplePhotosRawMode
     var applePhotosPullConfig: ApplePhotosPullConfig
     var backupFolderPath: String?
+    var coverImageRelativePath: String?
+    var coverCustomImagePath: String?
 
     init(
         version: Int = 1,
@@ -147,7 +179,9 @@ struct TripData: Codable, Sendable, Equatable {
         applePhotosAlbumName: String? = nil,
         applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg,
         applePhotosPullConfig: ApplePhotosPullConfig = ApplePhotosPullConfig(),
-        backupFolderPath: String? = nil
+        backupFolderPath: String? = nil,
+        coverImageRelativePath: String? = nil,
+        coverCustomImagePath: String? = nil
     ) {
         self.version = version
         self.days = days
@@ -161,6 +195,8 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosRawMode = applePhotosRawMode
         self.applePhotosPullConfig = applePhotosPullConfig
         self.backupFolderPath = backupFolderPath
+        self.coverImageRelativePath = coverImageRelativePath
+        self.coverCustomImagePath = coverCustomImagePath
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -176,6 +212,8 @@ struct TripData: Codable, Sendable, Equatable {
         case applePhotosRawMode
         case applePhotosPullConfig
         case backupFolderPath
+        case coverImageRelativePath
+        case coverCustomImagePath
     }
 
     init(from decoder: Decoder) throws {
@@ -192,6 +230,8 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosRawMode = try container.decodeIfPresent(ApplePhotosRawMode.self, forKey: .applePhotosRawMode) ?? .pairRawWithJpeg
         self.applePhotosPullConfig = try container.decodeIfPresent(ApplePhotosPullConfig.self, forKey: .applePhotosPullConfig) ?? ApplePhotosPullConfig()
         self.backupFolderPath = try container.decodeIfPresent(String.self, forKey: .backupFolderPath)
+        self.coverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .coverImageRelativePath)
+        self.coverCustomImagePath = try container.decodeIfPresent(String.self, forKey: .coverCustomImagePath)
     }
 }
 
@@ -199,23 +239,41 @@ struct DayMetadata: Codable, Sendable, Equatable {
     var location: String
     var title: String
     var note: String
+    var latitude: Double?
+    var longitude: Double?
 
-    init(location: String = "", title: String = "", note: String = "") {
+    init(
+        location: String = "",
+        title: String = "",
+        note: String = "",
+        latitude: Double? = nil,
+        longitude: Double? = nil
+    ) {
         self.location = location
         self.title = title
         self.note = note
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    var hasCoordinates: Bool {
+        guard let latitude, let longitude else { return false }
+        return abs(latitude) > 0.0001 || abs(longitude) > 0.0001
     }
 
     var isEmpty: Bool {
         location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !hasCoordinates
     }
 
     private enum CodingKeys: String, CodingKey {
         case location
         case title
         case note
+        case latitude
+        case longitude
     }
 
     init(from decoder: Decoder) throws {
@@ -223,6 +281,8 @@ struct DayMetadata: Codable, Sendable, Equatable {
         self.location = try container.decodeIfPresent(String.self, forKey: .location) ?? ""
         self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        self.latitude = try container.decodeIfPresent(Double.self, forKey: .latitude)
+        self.longitude = try container.decodeIfPresent(Double.self, forKey: .longitude)
     }
 }
 
@@ -230,23 +290,41 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
     var isFavorite: Bool
     var note: String
     var customCaptureDate: Date?
+    var customLatitude: Double?
+    var customLongitude: Double?
 
-    init(isFavorite: Bool = false, note: String = "", customCaptureDate: Date? = nil) {
+    init(
+        isFavorite: Bool = false,
+        note: String = "",
+        customCaptureDate: Date? = nil,
+        customLatitude: Double? = nil,
+        customLongitude: Double? = nil
+    ) {
         self.isFavorite = isFavorite
         self.note = note
         self.customCaptureDate = customCaptureDate
+        self.customLatitude = customLatitude
+        self.customLongitude = customLongitude
+    }
+
+    var hasCustomCoordinates: Bool {
+        guard let customLatitude, let customLongitude else { return false }
+        return abs(customLatitude) > 0.0001 || abs(customLongitude) > 0.0001
     }
 
     var isEmpty: Bool {
         !isFavorite
             && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && customCaptureDate == nil
+            && !hasCustomCoordinates
     }
 
     private enum CodingKeys: String, CodingKey {
         case isFavorite
         case note
         case customCaptureDate
+        case customLatitude
+        case customLongitude
     }
 
     init(from decoder: Decoder) throws {
@@ -254,6 +332,25 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         self.note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
         self.customCaptureDate = try container.decodeIfPresent(Date.self, forKey: .customCaptureDate)
+        self.customLatitude = try container.decodeIfPresent(Double.self, forKey: .customLatitude)
+        self.customLongitude = try container.decodeIfPresent(Double.self, forKey: .customLongitude)
+    }
+}
+
+struct TripMapDayStop: Identifiable, Hashable, Sendable {
+    var id: String { dayKey }
+    let dayKey: String
+    let dayNumber: Int
+    let formattedDate: String
+    let locationName: String
+    let title: String
+    let latitude: Double
+    let longitude: Double
+    let isFromDayPin: Bool
+    let items: [LibraryMediaItem]
+
+    var coverItem: LibraryMediaItem? {
+        items.first { $0.mediaKind == .photo } ?? items.first
     }
 }
 
