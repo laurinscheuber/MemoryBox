@@ -184,7 +184,19 @@ struct UpdateSheetView: View {
                 .buttonStyle(.borderedProminent)
 
             default:
+                Button("Auf GitHub öffnen") {
+                    updateService.openReleaseInBrowser()
+                }
+                .buttonStyle(.bordered)
+
                 Spacer()
+
+                Button("Erneut prüfen") {
+                    updateService.checkForUpdates(silent: false)
+                }
+                .buttonStyle(.bordered)
+                .disabled(updateService.state == .checking)
+
                 Button("Schliessen") {
                     dismiss()
                 }

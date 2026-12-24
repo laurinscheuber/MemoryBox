@@ -24,6 +24,21 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
         }
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    updateService.checkForUpdatesInteractively()
+                } label: {
+                    if let update = updateService.availableUpdate {
+                        Label("Update \(update.tagName)", systemImage: "arrow.down.circle.fill")
+                    } else {
+                        Label("Updates", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                .tint(updateService.availableUpdate != nil ? .accentColor : nil)
+                .help("Auf GitHub nach neuen MemoryBox-Releases suchen (aktuell v\(updateService.currentVersion))")
+            }
+        }
         .onAppear {
             applePhotos.attachTripStore(tripStore)
         }

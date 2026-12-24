@@ -315,46 +315,40 @@ struct SidebarView: View {
 
             Divider()
 
-            // Always-visible Update button (also highlighted when a newer GitHub Release is available)
-            Button {
-                updateService.checkForUpdatesInteractively()
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: updateService.availableUpdate != nil ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
-                        .foregroundStyle(updateService.availableUpdate != nil ? .white : .secondary)
-
-                    if let update = updateService.availableUpdate {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Update \(update.tagName) verfügbar")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                            Text("Klicken zum Installieren")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.88))
-                        }
-                    } else {
+            // Prominent, always-visible Update button (also highlighted when a newer GitHub Release is available)
+            if let update = updateService.availableUpdate {
+                Button {
+                    updateService.checkForUpdatesInteractively()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text("Update \(update.tagName) installieren")
+                            .fontWeight(.semibold)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .help("Neue Version \(update.tagName) direkt herunterladen und installieren")
+            } else {
+                Button {
+                    updateService.checkForUpdatesInteractively()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
                         Text("Nach Updates suchen")
-                            .font(.caption)
+                        Spacer()
+                        Text("v\(updateService.currentVersion)")
+                            .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-
-                    Spacer()
-
-                    Text("v\(updateService.currentVersion)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(updateService.availableUpdate != nil ? .white.opacity(0.9) : .secondary)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(
-                    updateService.availableUpdate != nil
-                        ? Color.accentColor
-                        : Color(nsColor: .quaternaryLabelColor).opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .help("Prüft auf GitHub nach einer neueren Version von MemoryBox")
             }
-            .buttonStyle(.plain)
-            .help("Prüft auf GitHub nach einer neueren Version von MemoryBox")
         }
         .padding(12)
         .background(.regularMaterial)
