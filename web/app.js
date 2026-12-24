@@ -2,11 +2,11 @@
   const REPO = 'laurinscheuber/MemoryBox';
   const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=6`;
 
-  const formatBytes = (bytes) => {
+  const formatBytes = (bytes, extLabel) => {
     if (!Number.isFinite(bytes) || bytes <= 0) return '';
     const mb = bytes / (1024 * 1024);
-    if (mb >= 1) return `${mb.toFixed(1)} MB (ZIP)`;
-    return `${Math.round(bytes / 1024)} KB (ZIP)`;
+    if (mb >= 1) return `${mb.toFixed(1)} MB (${extLabel})`;
+    return `${Math.round(bytes / 1024)} KB (${extLabel})`;
   };
 
   const formatDate = (iso) => {
@@ -22,7 +22,7 @@
     }
   };
 
-  // 1. Live GitHub Releases Hydration (always points download buttons to newest MemoryBox-v*.zip)
+  // 1. Live GitHub Releases Hydration (prefers .dmg installer, falls back to .zip)
   async function loadLatestReleases() {
     try {
       const response = await fetch(RELEASES_API, {
@@ -34,9 +34,14 @@
       if (!Array.isArray(releases) || releases.length === 0) return;
 
       const latest = releases.find((r) => !r.draft && !r.prerelease) || releases[0];
-      const zipAsset = (latest.assets || []).find(
+      const assets = latest.assets || [];
+      const dmgAsset = assets.find(
+        (a) => a.name.startsWith('MemoryBox-') && a.name.toLowerCase().endsWith('.dmg')
+      );
+      const zipAsset = assets.find(
         (a) => a.name.startsWith('MemoryBox-') && a.name.toLowerCase().endsWith('.zip')
       );
+      const primaryAsset = dmgAsset || zipAsset;
 
       if (latest.tag_name) {
         document.querySelectorAll('[data-version-label]').forEach((el) => {
@@ -44,14 +49,15 @@
         });
       }
 
-      if (zipAsset) {
+      if (primaryAsset) {
+        const extLabel = primaryAsset.name.toLowerCase().endsWith('.dmg') ? 'DMG' : 'ZIP';
         document.querySelectorAll('[data-download-link]').forEach((link) => {
-          link.setAttribute('href', zipAsset.browser_download_url);
+          link.setAttribute('href', primaryAsset.browser_download_url);
         });
-        document.querySelectorAll('[data-zip-name]').forEach((el) => {
-          el.textContent = zipAsset.name;
+        document.querySelectorAll('[data-installer-name]').forEach((el) => {
+          el.textContent = primaryAsset.name;
         });
-        const formattedSize = formatBytes(zipAsset.size);
+        const formattedSize = formatBytes(primaryAsset.size, extLabel);
         if (formattedSize) {
           document.querySelectorAll('[data-release-size]').forEach((el) => {
             el.textContent = formattedSize;
