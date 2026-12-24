@@ -211,7 +211,22 @@ final class UpdateService {
                     stagingDir: stagingDir
                 )
 
+                // Dismiss modal sheets first — AppKit blocks NSApplication.terminate(nil) while a sheet is open
+                self.showingUpdateSheet = false
+                for window in NSApplication.shared.windows {
+                    for sheet in window.sheets {
+                        window.endSheet(sheet)
+                    }
+                }
+                NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApplication.shared)
+                UserDefaults.standard.synchronize()
+
                 NSApplication.shared.terminate(nil)
+                // Guaranteed exit fallback in case AppKit still defers termination during sheet dismissal
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    exit(0)
+                }
             } catch {
                 self.state = .error("Update konnte nicht installiert werden: \(error.localizedDescription)")
             }
@@ -284,8 +299,10 @@ final class UpdateService {
     }
 
     private nonisolated static func resolveInstallDestination() -> URL {
-        let currentBundle = Bundle.main.bundleURL
-        if currentBundle.pathExtension == "app" {
+        let currentBundle = Bundle.main.bundleURL.standardizedFileURL
+        let path = currentBundle.path
+        let isTranslocatedOrReadOnlyMount = path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
+        if currentBundle.pathExtension == "app" && !isTranslocatedOrReadOnlyMount {
             let parent = currentBundle.deletingLastPathComponent()
             if FileManager.default.isWritableFile(atPath: parent.path) {
                 return currentBundle
@@ -302,7 +319,8 @@ final class UpdateService {
         let pid = ProcessInfo.processInfo.processIdentifier
         let backupPath = destinationAppURL.path + ".backup-\(UUID().uuidString)"
 
-        // Detached shell script waits for current app exit, atomically swaps bundle, clears quarantine, and relaunches.
+        // Detached shell script ensures old instance exits cleanly (with SIGTERM/SIGKILL fallback),
+        // atomically swaps the bundle, clears quarantine, and opens a single fresh instance.
         let script = """
         PID="$1"
         SRC="$2"
@@ -310,11 +328,28 @@ final class UpdateService {
         BAK="$4"
         STAGE="$5"
 
+        # 1. Wait up to 4s for graceful shutdown
         i=0
-        while kill -0 "$PID" 2>/dev/null && [ $i -lt 100 ]; do
+        while kill -0 "$PID" 2>/dev/null && [ $i -lt 40 ]; do
           sleep 0.1
           i=$((i + 1))
         done
+
+        # 2. If still running (e.g. sheet deferred quit), terminate cleanly
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -TERM "$PID" 2>/dev/null || true
+          j=0
+          while kill -0 "$PID" 2>/dev/null && [ $j -lt 20 ]; do
+            sleep 0.1
+            j=$((j + 1))
+          done
+        fi
+
+        # 3. Last resort so no ghost old version remains in the Dock
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -KILL "$PID" 2>/dev/null || true
+          sleep 0.2
+        fi
 
         if [ -d "$DST" ]; then
           mv "$DST" "$BAK" || exit 1
@@ -323,7 +358,7 @@ final class UpdateService {
         if mv "$SRC" "$DST"; then
           rm -rf "$BAK"
           xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true
-          open -n "$DST"
+          open "$DST"
         else
           if [ -d "$BAK" ]; then
             mv "$BAK" "$DST"
