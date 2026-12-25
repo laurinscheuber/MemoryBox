@@ -77,43 +77,56 @@ struct LibraryLightboxView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        GeometryReader { geo in
+            let width = geo.size.width
+            let isCompact = width < 760
+            let isMedium = width < 1080
+            let useOverlayInspector = width < 960
+            let inspectorWidth = min(312, max(260, width - 36))
 
-            HStack(spacing: 0) {
-                ZStack {
-                    mediaStage
+            VStack(spacing: 0) {
+                topBar(isCompact: isCompact, isMedium: isMedium)
 
-                    HStack {
-                        navArrowButton(systemImage: "chevron.left", disabled: index <= 0, action: onPrevious)
-                        Spacer()
-                        navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, action: onNext)
-                    }
-                    .padding(.horizontal, 14)
+                ZStack(alignment: .trailing) {
+                    HStack(spacing: 0) {
+                        stageWithOverlays(isCompact: isCompact)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if showHistogramHUD, item.mediaKind == .photo, let histogramData {
-                        VStack {
-                            HStack {
-                                HistogramHUDView(data: histogramData, quality: qualityMetrics)
-                                    .padding(16)
-                                Spacer()
-                            }
-                            Spacer()
+                        if showInspectorPanel && !useOverlayInspector {
+                            inspectorPanel(width: inspectorWidth)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
-                        .transition(.opacity)
+                    }
+
+                    if showInspectorPanel && useOverlayInspector {
+                        Color.black.opacity(0.45)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    showInspectorPanel = false
+                                }
+                            }
+                            .transition(.opacity)
+
+                        inspectorPanel(width: inspectorWidth)
+                            .shadow(color: .black.opacity(0.45), radius: 20, x: -6)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if showInspectorPanel {
-                    inspectorPanel
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
             }
         }
         .background(Color.black.opacity(0.95))
+        .onAppear {
+            KeyboardFocusHelper.resignTextFocus()
+        }
         .task(id: item.id) {
             await loadMedia()
+        }
+        .onChange(of: showInspectorPanel) { _, isShown in
+            if !isShown {
+                KeyboardFocusHelper.resignTextFocus()
+            }
         }
         .onChange(of: editDraft) { _, newEdit in
             tripStore.updateEditState(newEdit, for: item.relativePath)
@@ -127,24 +140,54 @@ struct LibraryLightboxView: View {
         }
     }
 
-    // MARK: - Top Bar
+    private func stageWithOverlays(isCompact: Bool) -> some View {
+        ZStack {
+            mediaStage(isCompact: isCompact)
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
+            HStack {
+                navArrowButton(systemImage: "chevron.left", disabled: index <= 0, isCompact: isCompact, action: onPrevious)
+                Spacer()
+                navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, isCompact: isCompact, action: onNext)
+            }
+            .padding(.horizontal, isCompact ? 8 : 14)
+
+            if showHistogramHUD, item.mediaKind == .photo, let histogramData {
+                VStack {
+                    HStack {
+                        HistogramHUDView(data: histogramData, quality: qualityMetrics)
+                            .padding(isCompact ? 10 : 16)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+        }
+    }
+
+    // MARK: - Responsive Top Bar
+
+    private func topBar(isCompact: Bool, isMedium: Bool) -> some View {
+        HStack(spacing: isCompact ? 8 : 10) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(item.filename)
-                        .font(.headline)
+                        .font(isCompact ? .subheadline.weight(.semibold) : .headline)
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
                     if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
                         Text(rawBadge)
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 2)
                             .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                            .fixedSize()
                     }
-                    if let quality = qualityMetrics {
+
+                    if !isCompact, let quality = qualityMetrics {
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(quality.isBlurry ? Color.orange : Color.green)
@@ -156,289 +199,360 @@ struct LibraryLightboxView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(quality.isBlurry ? Color.orange.opacity(0.32) : Color.white.opacity(0.14), in: Capsule())
+                        .fixedSize()
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("\(index + 1) / \(totalCount)")
                         .monospacedDigit()
+                        .fixedSize()
                     Text("·")
                     Text(DateFormatters.swissDateTime(from: item.captureDate))
-                    let location = tripStore.dayMetadata(for: item.dayKey).location
-                    if !location.isEmpty {
-                        Text("·")
-                        Label(location, systemImage: "mappin.and.ellipse")
+                        .lineLimit(1)
+                    if !isCompact {
+                        let location = tripStore.dayMetadata(for: item.dayKey).location
+                        if !location.isEmpty {
+                            Text("·")
+                            Label(location, systemImage: "mappin.and.ellipse")
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
+            .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
 
-            Spacer()
-
-            // 1-5 Star Rating selector
-            HStack(spacing: 2) {
-                ForEach(1...5, id: \.self) { star in
-                    Button {
-                        tripStore.setRating(currentRating == star ? 0 : star, for: item.relativePath)
-                    } label: {
-                        Image(systemName: star <= currentRating ? "star.fill" : "star")
-                            .font(.system(size: 12))
-                            .foregroundStyle(star <= currentRating ? .yellow : .white.opacity(0.45))
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(star) Sterne vergeben (Tasten 1–5, 0 löscht)")
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(.white.opacity(0.12), in: Capsule())
-
-            if item.mediaKind == .photo {
-                Button {
-                    isLoupe100Active.toggle()
-                } label: {
-                    Text("100%")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("100 %-Fokus-Loupe umschalten (Z)")
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        showHistogramHUD.toggle()
-                    }
-                } label: {
-                    Image(systemName: "chart.bar.fill")
-                        .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Live-Belichtungshistogramm anzeigen (H)")
-
-                Button {
-                    showFocusPeaking.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "scope")
-                        Text("Fokus")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Fokus-Peaking für Schärfekontrolle umschalten (P)")
-            }
-
-            if item.mediaKind == .video {
-                Button {
-                    videoController.togglePlayPause()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
-                        Text(videoController.isPlaying ? "Pause" : "Abspielen")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(theme.accent, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Video starten / pausieren (Leertaste oder Enter · J/L ±5 Sek. · M Ton)")
-
-                Button {
-                    applyDLogMLut.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "film.stack")
-                        Text("D-Log M")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        applyDLogMLut ? theme.accent : (isLikelyDJIVideo ? Color.orange.opacity(0.28) : Color.white.opacity(0.14)),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Live Rec.709-Farbvorschau für flaches DJI D-Log-M-Material umschalten (Original bleibt unverändert)")
-            }
-
-            Button {
-                tripStore.toggleFavorite(for: item.relativePath)
-            } label: {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .foregroundStyle(isFavorite ? .pink : .white)
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Favorit umschalten (F)")
-
-            if item.mediaKind == .photo {
-                let isCurrentCover = tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
-                Button {
-                    tripStore.setTripCoverItem(item)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isCurrentCover ? "checkmark.circle.fill" : "photo.artframe")
-                        Text(isCurrentCover ? "Titelbild" : "Titelbild")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(isCurrentCover ? theme.onAccent : .white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(isCurrentCover ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Als Reise-Titelbild festlegen & Farbwelt automatisch daraus ableiten")
-            }
-
-            if item.mediaKind == .video, let duration = item.exif.duration, duration > 1.0 {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        showingTrimmer.toggle()
-                        if showingTrimmer {
-                            trimStart = 0
-                            trimEnd = duration
-                            trimStatusMessage = nil
+            // Right Controls: adapt gracefully across wide / medium / compact widths
+            HStack(spacing: isCompact ? 6 : 8) {
+                if !isMedium {
+                    // Wide: full 1-5 star rating pill
+                    HStack(spacing: 2) {
+                        ForEach(1...5, id: \.self) { star in
+                            Button {
+                                tripStore.setRating(currentRating == star ? 0 : star, for: item.relativePath)
+                            } label: {
+                                Image(systemName: star <= currentRating ? "star.fill" : "star")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(star <= currentRating ? .yellow : .white.opacity(0.45))
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(star) Sterne vergeben (Tasten 1–5, 0 löscht)")
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "scissors")
-                        Text("Kürzen")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 6)
-                    .background(showingTrimmer ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                    .background(.white.opacity(0.12), in: Capsule())
+                }
+
+                if item.mediaKind == .photo && !isCompact {
+                    Button {
+                        isLoupe100Active.toggle()
+                    } label: {
+                        Text("100%")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("100 %-Fokus-Loupe umschalten (Z)")
+
+                    if !isMedium {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                showHistogramHUD.toggle()
+                            }
+                        } label: {
+                            Image(systemName: "chart.bar.fill")
+                                .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Live-Belichtungshistogramm anzeigen (H)")
+
+                        Button {
+                            showFocusPeaking.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "scope")
+                                Text("Fokus")
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fokus-Peaking für Schärfekontrolle umschalten (P)")
+                    }
+                }
+
+                if item.mediaKind == .video {
+                    Button {
+                        videoController.togglePlayPause()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
+                            if !isCompact {
+                                Text(videoController.isPlaying ? "Pause" : "Abspielen")
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, isCompact ? 9 : 10)
+                        .padding(.vertical, 6)
+                        .background(theme.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Video starten / pausieren (Leertaste oder Enter · J/L ±5 Sek. · M Ton)")
+
+                    if !isMedium {
+                        Button {
+                            applyDLogMLut.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "film.stack")
+                                Text("D-Log M")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                applyDLogMLut ? theme.accent : (isLikelyDJIVideo ? Color.orange.opacity(0.28) : Color.white.opacity(0.14)),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Live Rec.709-Farbvorschau für flaches DJI D-Log-M-Material umschalten")
+                    }
+                }
+
+                // Favorite button (always visible)
+                Button {
+                    tripStore.toggleFavorite(for: item.relativePath)
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .foregroundStyle(isFavorite ? .pink : .white)
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.14), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Video verlustfrei als gekürzte Kopie speichern")
-            }
+                .help("Favorit umschalten (F)")
 
-            let syncedToPhotos = tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
-            Button {
-                applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
-            } label: {
-                Image(systemName: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
-                    .foregroundStyle(syncedToPhotos ? .green : .white)
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(syncedToPhotos || applePhotos.isUploading)
-            .help(syncedToPhotos ? "Bereits in Apple Fotos importiert" : "In Apple Fotos importieren")
+                // Share button (always visible)
+                ShareSheetButton(items: { [item.url] }) {
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Teilen (z. B. «Geteilte Alben»)")
 
-            ShareSheetButton(items: { [item.url] }) {
-                Image(systemName: "square.and.arrow.up")
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Teilen (z. B. «Geteilte Alben»)")
+                if item.mediaKind == .photo && !isCompact {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            if showInspectorPanel && inspectorTab == .quickEdit {
+                                showInspectorPanel = false
+                            } else {
+                                inspectorTab = .quickEdit
+                                showInspectorPanel = true
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                            if !isMedium { Text("Edit") }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(showInspectorPanel && inspectorTab == .quickEdit ? theme.onAccent : .white)
+                        .padding(.horizontal, isMedium ? 8 : 10)
+                        .padding(.vertical, 6)
+                        .background(showInspectorPanel && inspectorTab == .quickEdit ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Quick-Edit & Film-Looks ein-/ausblenden (E)")
+                }
 
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            } label: {
-                Image(systemName: "folder")
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Im Finder anzeigen")
-
-            if item.mediaKind == .photo {
+                // Details toggle (always visible — icon-only on medium/compact)
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) {
-                        if showInspectorPanel && inspectorTab == .quickEdit {
+                        if showInspectorPanel && inspectorTab == .info {
                             showInspectorPanel = false
                         } else {
-                            inspectorTab = .quickEdit
+                            inspectorTab = .info
                             showInspectorPanel = true
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3")
-                        Text("Edit")
+                        Image(systemName: "sidebar.right")
+                        if !isMedium { Text("Details") }
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(showInspectorPanel && inspectorTab == .quickEdit ? theme.onAccent : .white)
-                    .padding(.horizontal, 10)
+                    .foregroundStyle(showInspectorPanel && inspectorTab == .info ? theme.onAccent : .white)
+                    .padding(.horizontal, isMedium ? 8 : 10)
                     .padding(.vertical, 6)
-                    .background(showInspectorPanel && inspectorTab == .quickEdit ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                    .background(showInspectorPanel && inspectorTab == .info ? theme.accent : Color.white.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Quick-Edit & Film-Looks ein-/ausblenden (E)")
-            }
+                .help("Details, Notiz & EXIF-Infos ein-/ausblenden (I)")
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    if showInspectorPanel && inspectorTab == .info {
-                        showInspectorPanel = false
-                    } else {
-                        inspectorTab = .info
-                        showInspectorPanel = true
+                // Consolidated overflow menu (keeps top bar clean at every width!)
+                overflowActionsMenu(isCompact: isCompact, isMedium: isMedium)
+
+                // Close button (always visible)
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.18), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Schliessen (Esc)")
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, isCompact ? 12 : 18)
+        .padding(.vertical, 10)
+        .background(.black.opacity(0.62))
+    }
+
+    private func overflowActionsMenu(isCompact: Bool, isMedium: Bool) -> some View {
+        let syncedToPhotos = tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
+        let isCurrentCover = tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
+
+        return Menu {
+            if isMedium {
+                Menu("Bewertung (\(currentRating > 0 ? String(repeating: "★", count: currentRating) : "Keine"))") {
+                    Button("Keine Bewertung") { tripStore.setRating(0, for: item.relativePath) }
+                    Divider()
+                    ForEach(1...5, id: \.self) { star in
+                        Button(String(repeating: "★", count: star)) {
+                            tripStore.setRating(star, for: item.relativePath)
+                        }
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sidebar.right")
-                    Text("Details")
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(showInspectorPanel && inspectorTab == .info ? theme.onAccent : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(showInspectorPanel && inspectorTab == .info ? theme.accent : Color.white.opacity(0.14), in: Capsule())
             }
-            .buttonStyle(.plain)
-            .help("Details, Notiz & EXIF-Infos ein-/ausblenden (I)")
+
+            if item.mediaKind == .photo {
+                if isCompact {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            inspectorTab = .quickEdit
+                            showInspectorPanel = true
+                        }
+                    } label: {
+                        Label("Quick-Edit & Film-Looks (E)", systemImage: "slider.horizontal.3")
+                    }
+
+                    Button {
+                        isLoupe100Active.toggle()
+                    } label: {
+                        Label(isLoupe100Active ? "100 %-Loupe aus (Z)" : "100 %-Loupe an (Z)", systemImage: "magnifyingglass")
+                    }
+                }
+
+                if isMedium {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { showHistogramHUD.toggle() }
+                    } label: {
+                        Label(showHistogramHUD ? "Histogramm ausblenden (H)" : "Histogramm anzeigen (H)", systemImage: "chart.bar.fill")
+                    }
+
+                    Button {
+                        showFocusPeaking.toggle()
+                    } label: {
+                        Label(showFocusPeaking ? "Fokus-Peaking aus (P)" : "Fokus-Peaking an (P)", systemImage: "scope")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    tripStore.setTripCoverItem(item)
+                } label: {
+                    Label(isCurrentCover ? "Aktives Reise-Titelbild ✓" : "Als Reise-Titelbild festlegen", systemImage: "photo.artframe")
+                }
+            } else {
+                if isMedium {
+                    Button {
+                        applyDLogMLut.toggle()
+                    } label: {
+                        Label(applyDLogMLut ? "D-Log M Vorschau aus" : "D-Log M Rec.709 Vorschau", systemImage: "film.stack")
+                    }
+                }
+
+                if let duration = item.exif.duration, duration > 1.0 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showingTrimmer.toggle()
+                            if showingTrimmer {
+                                trimStart = 0
+                                trimEnd = duration
+                                trimStatusMessage = nil
+                            }
+                        }
+                    } label: {
+                        Label(showingTrimmer ? "Trimmer ausblenden" : "Video kürzen…", systemImage: "scissors")
+                    }
+                }
+
+                Divider()
+            }
 
             Button {
-                onClose()
+                applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
             } label: {
-                Image(systemName: "xmark")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.18), in: Circle())
+                Label(
+                    syncedToPhotos ? "Bereits in Apple Fotos ✓" : "In Apple Fotos hochladen",
+                    systemImage: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up"
+                )
             }
-            .buttonStyle(.plain)
-            .help("Schliessen (Esc / Leertaste)")
+            .disabled(syncedToPhotos || applePhotos.isUploading)
+
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([item.url])
+            } label: {
+                Label("Im Finder anzeigen", systemImage: "folder")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.white.opacity(0.14), in: Circle())
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 11)
-        .background(.black.opacity(0.55))
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Weitere Werkzeuge & Aktionen")
     }
 
     // MARK: - Media Stage
 
     @ViewBuilder
-    private var mediaStage: some View {
+    private func mediaStage(isCompact: Bool) -> some View {
+        let hPad: CGFloat = isCompact ? 10 : 52
         if item.mediaKind == .video {
             VStack(spacing: 0) {
                 VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut, controller: videoController)
-                    .padding(.horizontal, 62)
-                    .padding(.top, 16)
-                    .padding(.bottom, showingTrimmer ? 8 : 16)
+                    .padding(.horizontal, isCompact ? 10 : 62)
+                    .padding(.top, isCompact ? 8 : 16)
+                    .padding(.bottom, showingTrimmer ? 8 : (isCompact ? 10 : 16))
 
                 if showingTrimmer, let totalDuration = item.exif.duration, totalDuration > 1.0 {
                     videoTrimBar(totalDuration: totalDuration)
@@ -452,8 +566,8 @@ struct LibraryLightboxView: View {
                     focusPeakingOverlay: showFocusPeaking ? focusPeakingImage : nil,
                     isLoupe100Active: $isLoupe100Active
                 )
-                .padding(.horizontal, 52)
-                .padding(.vertical, 10)
+                .padding(.horizontal, hPad)
+                .padding(.vertical, isCompact ? 6 : 10)
             } else if isLoadingPhoto {
                 ProgressView()
                     .controlSize(.large)
@@ -472,7 +586,7 @@ struct LibraryLightboxView: View {
 
     // MARK: - Right Inspector Panel (Details + Quick-Edit)
 
-    private var inspectorPanel: some View {
+    private func inspectorPanel(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             if item.mediaKind == .photo {
                 Picker("Inspector", selection: $inspectorTab) {
@@ -495,7 +609,7 @@ struct LibraryLightboxView: View {
                 }
             }
         }
-        .frame(width: 312)
+        .frame(width: width)
         .background(theme.cardBackground)
         .overlay(alignment: .leading) {
             Divider().overlay(theme.border)
@@ -730,12 +844,13 @@ struct LibraryLightboxView: View {
         }
     }
 
-    private func navArrowButton(systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func navArrowButton(systemImage: String, disabled: Bool, isCompact: Bool, action: @escaping () -> Void) -> some View {
+        let size: CGFloat = isCompact ? 34 : 42
+        return Button(action: action) {
             Image(systemName: systemImage)
-                .font(.title2.weight(.semibold))
+                .font(isCompact ? .body.weight(.semibold) : .title2.weight(.semibold))
                 .foregroundStyle(.white.opacity(disabled ? 0.25 : 0.9))
-                .frame(width: 42, height: 42)
+                .frame(width: size, height: size)
                 .background(.black.opacity(0.45), in: Circle())
         }
         .buttonStyle(.plain)

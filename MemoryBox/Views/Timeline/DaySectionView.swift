@@ -7,6 +7,7 @@ struct DaySectionView: View {
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
     let isCollapsed: Bool
+    let isCompactWidth: Bool
     let isSelectionMode: Bool
     let selectedIDs: Set<String>
     let focusedItemID: String?
@@ -32,9 +33,12 @@ struct DaySectionView: View {
     @State private var isSearchingPlaces: Bool = false
     @State private var dayExifWriter = ExifLocationWriter()
 
-    private let gridColumns = [
-        GridItem(.adaptive(minimum: 192, maximum: 255), spacing: 14)
-    ]
+    private var gridColumns: [GridItem] {
+        if isCompactWidth {
+            return [GridItem(.adaptive(minimum: 144, maximum: 220), spacing: 10)]
+        }
+        return [GridItem(.adaptive(minimum: 192, maximum: 255), spacing: 14)]
+    }
 
     private var currentMeta: DayMetadata {
         tripStore.dayMetadata(for: dayGroup.dayKey)
@@ -65,7 +69,7 @@ struct DaySectionView: View {
             dayHeaderCard
 
             if !isCollapsed {
-                LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : 14) {
+                LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : (isCompactWidth ? 10 : 14)) {
                     ForEach(dayGroup.items) { item in
                         let itemMeta = tripStore.itemMetadata(for: item.relativePath)
                         LibraryGridItemView(
@@ -101,6 +105,7 @@ struct DaySectionView: View {
                                 onSetAsTripCover(item)
                             }
                         )
+                        .id(item.id)
                     }
                 }
             }
@@ -131,14 +136,16 @@ struct DaySectionView: View {
                         Text(theme.style == .analog ? String(format: "ROLL #%02d", dayIndexNumber) : "Tag \(dayIndexNumber)")
                             .font(theme.metaFont(size: 11))
                             .foregroundStyle(theme.onAccent)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, isCompactWidth ? 7 : 9)
                             .padding(.vertical, 3)
                             .background(theme.accent, in: Capsule())
+                            .fixedSize()
 
                         Text(dayGroup.formattedDate)
-                            .font(theme.dayTitleFont(size: theme.style == .editorial ? 21 : 18))
+                            .font(theme.dayTitleFont(size: isCompactWidth ? 16 : (theme.style == .editorial ? 21 : 18)))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .contentShape(Rectangle())
                 }
@@ -202,11 +209,17 @@ struct DaySectionView: View {
                             Button {
                                 beginHeaderEditing()
                             } label: {
-                                Label("Ort / Notiz", systemImage: "plus")
-                                    .font(.caption.weight(.medium))
+                                if isCompactWidth {
+                                    Image(systemName: "plus")
+                                        .font(.caption.weight(.semibold))
+                                } else {
+                                    Label("Ort / Notiz", systemImage: "plus")
+                                        .font(.caption.weight(.medium))
+                                }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .fixedSize()
                             .help("Ort, Tagestitel oder Tagesnotiz hinzufügen")
                         }
                     }
@@ -216,10 +229,11 @@ struct DaySectionView: View {
                 Text(dayGroup.mediaSummary)
                     .font(theme.metaFont(size: 11))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, isCompactWidth ? 7 : 9)
                     .padding(.vertical, 4)
                     .background(theme.inputBackground, in: Capsule())
                     .overlay(Capsule().strokeBorder(theme.border.opacity(0.8), lineWidth: 1))
+                    .fixedSize()
 
                 // Subtle Share button (needs NSView anchor for macOS NSSharingServicePicker)
                 ShareSheetButton(items: { dayGroup.items.map(\.url) }, disabled: dayGroup.items.isEmpty) {
@@ -401,80 +415,16 @@ struct DaySectionView: View {
 
     private var inlineHeaderEditor: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: hasMapPin ? "mappin.circle.fill" : "mappin.and.ellipse")
-                        .foregroundStyle(hasMapPin ? theme.accent : .secondary)
-                        .frame(width: 16)
-                    TextField("Ort (z. B. Kapstadt, Kirstenbosch) — Enter verortet auf Karte", text: $draftLocation)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline.weight(.medium))
-                        .onSubmit {
-                            commitHeaderEdits(geocodeLocation: true)
-                        }
-
-                    if let coords = firstGPSCoordinate {
-                        Button {
-                            lookupLocationFromGPS(lat: coords.lat, lon: coords.lon)
-                        } label: {
-                            if isLookingUpGPS {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            } else {
-                                Image(systemName: "location.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(theme.accent)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isLookingUpGPS)
-                        .help("Ort automatisch aus Foto-GPS erkennen")
-                    }
-
-                    Button {
-                        placeSearchText = draftLocation
-                        placeSearchResults = []
-                        showingPlaceSearchPopover = true
-                        if !placeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            searchPlacesInPopover()
-                        }
-                    } label: {
-                        Image(systemName: "map.fill")
-                            .font(.caption)
-                            .foregroundStyle(hasMapPin ? theme.accent : .secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(hasMapPin ? theme.subtleAccentFill : Color.clear, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(hasMapPin ? "Auf der Karte verortet — Ort suchen oder ändern" : "Ort suchen & auf der Reisekarte pinnen")
+            if isCompactWidth {
+                VStack(spacing: 8) {
+                    locationInputRow
+                    titleInputRow
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(hasMapPin ? theme.accent.opacity(0.35) : theme.border, lineWidth: 1)
-                )
-
-                HStack(spacing: 6) {
-                    Image(systemName: "text.quote")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16)
-                    TextField("Tagestitel hinzufügen…", text: $draftTitle)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                        .onSubmit {
-                            commitHeaderEdits()
-                        }
+            } else {
+                HStack(spacing: 10) {
+                    locationInputRow
+                    titleInputRow
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(theme.border, lineWidth: 1)
-                )
             }
 
             HStack(alignment: .top, spacing: 6) {
@@ -496,6 +446,84 @@ struct DaySectionView: View {
             )
         }
         .padding(.top, 2)
+    }
+
+    private var locationInputRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: hasMapPin ? "mappin.circle.fill" : "mappin.and.ellipse")
+                .foregroundStyle(hasMapPin ? theme.accent : .secondary)
+                .frame(width: 16)
+            TextField("Ort (z. B. Kapstadt) — Enter verortet", text: $draftLocation)
+                .textFieldStyle(.plain)
+                .font(.subheadline.weight(.medium))
+                .onSubmit {
+                    commitHeaderEdits(geocodeLocation: true)
+                }
+
+            if let coords = firstGPSCoordinate {
+                Button {
+                    lookupLocationFromGPS(lat: coords.lat, lon: coords.lon)
+                } label: {
+                    if isLookingUpGPS {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "location.fill")
+                            .font(.caption)
+                            .foregroundStyle(theme.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isLookingUpGPS)
+                .help("Ort automatisch aus Foto-GPS erkennen")
+            }
+
+            Button {
+                placeSearchText = draftLocation
+                placeSearchResults = []
+                showingPlaceSearchPopover = true
+                if !placeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchPlacesInPopover()
+                }
+            } label: {
+                Image(systemName: "map.fill")
+                    .font(.caption)
+                    .foregroundStyle(hasMapPin ? theme.accent : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(hasMapPin ? theme.subtleAccentFill : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(hasMapPin ? "Auf der Karte verortet — Ort suchen oder ändern" : "Ort suchen & auf der Reisekarte pinnen")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(hasMapPin ? theme.accent.opacity(0.35) : theme.border, lineWidth: 1)
+        )
+    }
+
+    private var titleInputRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "text.quote")
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+            TextField("Tagestitel hinzufügen…", text: $draftTitle)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .onSubmit {
+                    commitHeaderEdits()
+                }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 1)
+        )
     }
 
     private func beginHeaderEditing() {

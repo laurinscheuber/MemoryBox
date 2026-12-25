@@ -41,40 +41,46 @@ struct IngestLightboxView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        GeometryReader { geo in
+            let isCompact = geo.size.width < 780
+            VStack(spacing: 0) {
+                topBar(isCompact: isCompact)
 
-            ZStack {
-                if isCompareMode, canCompare, let compareGroup {
-                    compareStage(secondaryGroup: compareGroup)
-                } else {
-                    mediaStage
-                }
+                ZStack {
+                    if isCompareMode, canCompare, let compareGroup {
+                        compareStage(secondaryGroup: compareGroup, isCompact: isCompact)
+                    } else {
+                        mediaStage(isCompact: isCompact)
+                    }
 
-                HStack {
-                    navArrowButton(systemImage: "chevron.left", disabled: index <= 0, action: onPrevious)
-                    Spacer()
-                    navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, action: onNext)
-                }
-                .padding(.horizontal, 16)
+                    HStack {
+                        navArrowButton(systemImage: "chevron.left", disabled: index <= 0, isCompact: isCompact, action: onPrevious)
+                        Spacer()
+                        navArrowButton(systemImage: "chevron.right", disabled: index >= totalCount - 1, isCompact: isCompact, action: onNext)
+                    }
+                    .padding(.horizontal, isCompact ? 8 : 16)
 
-                if showHistogramHUD, item.mediaKind == .photo, let histogramData {
-                    VStack {
-                        HStack {
-                            HistogramHUDView(data: histogramData, quality: qualityMetrics)
-                                .padding(16)
+                    if showHistogramHUD, item.mediaKind == .photo, let histogramData {
+                        VStack {
+                            HStack {
+                                HistogramHUDView(data: histogramData, quality: qualityMetrics)
+                                    .padding(isCompact ? 10 : 16)
+                                Spacer()
+                            }
                             Spacer()
                         }
-                        Spacer()
+                        .transition(.opacity)
                     }
-                    .transition(.opacity)
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            bottomDecisionBar
+                bottomDecisionBar(isCompact: isCompact)
+            }
         }
         .background(Color.black.opacity(0.94))
+        .onAppear {
+            KeyboardFocusHelper.resignTextFocus()
+        }
         .task(id: group.id) {
             await loadPreview()
         }
@@ -135,27 +141,30 @@ struct IngestLightboxView: View {
         }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Responsive Top Bar
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
+    private func topBar(isCompact: Bool) -> some View {
+        HStack(spacing: isCompact ? 8 : 12) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(item.filename)
-                        .font(.headline)
+                        .font(isCompact ? .subheadline.weight(.semibold) : .headline)
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     if let badge = group.formatBadge {
                         Text(badge)
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 2)
                             .background(
                                 group.isRawJpegPair ? Color.indigo.opacity(0.85) : Color.white.opacity(0.2),
                                 in: RoundedRectangle(cornerRadius: 4)
                             )
+                            .fixedSize()
                     }
-                    if let statusText = historyStatus.badgeText {
+                    if !isCompact, let statusText = historyStatus.badgeText {
                         Text(statusText)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white)
@@ -165,21 +174,25 @@ struct IngestLightboxView: View {
                                 historyStatus == .new ? Color.accentColor : Color.white.opacity(0.18),
                                 in: Capsule()
                             )
+                            .fixedSize()
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("\(index + 1) / \(totalCount)")
                         .monospacedDigit()
+                        .fixedSize()
                     if let date = item.captureDate {
                         Text("·")
                         Text(DateFormatters.swissDateTime(from: date))
                     }
-                    Text("·")
-                    Text(MediaKind.formatFileSize(group.combinedFileSize))
-                    if let camera = item.cameraModel {
+                    if !isCompact {
                         Text("·")
-                        Text(camera)
+                        Text(MediaKind.formatFileSize(group.combinedFileSize))
+                        if let camera = item.cameraModel {
+                            Text("·")
+                            Text(camera)
+                        }
                     }
                     if let duration = item.duration, item.mediaKind == .video {
                         Text("·")
@@ -188,162 +201,197 @@ struct IngestLightboxView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
+            .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
 
-            Spacer()
-
-            if isLoadingFullPreview {
-                HStack(spacing: 6) {
+            HStack(spacing: isCompact ? 6 : 8) {
+                if isLoadingFullPreview {
                     ProgressView()
                         .controlSize(.small)
                         .colorScheme(.dark)
-                    Text(item.mediaKind == .video ? "Lade Video-Vorschau…" : "Lade Originalvorschau…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.white.opacity(0.12), in: Capsule())
-            }
-
-            if item.mediaKind == .photo {
-                if let quality = qualityMetrics {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(quality.isBlurry ? Color.orange : Color.green)
-                            .frame(width: 6, height: 6)
-                        Text(quality.isBlurry ? "Weich \(quality.sharpnessPercent)%" : "Scharf \(quality.sharpnessPercent)%")
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(quality.isBlurry ? Color.orange.opacity(0.32) : Color.white.opacity(0.14), in: Capsule())
                 }
 
-                Button {
-                    isLoupe100Active.toggle()
-                } label: {
-                    Text("100%")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
+                if item.mediaKind == .video {
+                    Button {
+                        videoController.togglePlayPause()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
+                            if !isCompact {
+                                Text(videoController.isPlaying ? "Pause" : "Abspielen")
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.onAccent)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("100 %-Fokus-Loupe (Z)")
-
-                Button {
-                    showHistogramHUD.toggle()
-                } label: {
-                    Image(systemName: "chart.bar.fill")
-                        .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Belichtungshistogramm (H)")
-
-                Button {
-                    showFocusPeaking.toggle()
-                } label: {
-                    Image(systemName: "scope")
-                        .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Fokus-Peaking (P)")
-            } else {
-                Button {
-                    videoController.togglePlayPause()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
-                        Text(videoController.isPlaying ? "Pause" : "Abspielen")
+                        .background(theme.accent, in: Capsule())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(theme.accent, in: Capsule())
+                    .buttonStyle(.plain)
+                    .help("Video starten / pausieren (Leertaste oder Enter)")
                 }
-                .buttonStyle(.plain)
-                .help("Video starten / pausieren (Leertaste oder Enter)")
+
+                if !isCompact {
+                    if item.mediaKind == .photo {
+                        if let quality = qualityMetrics {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(quality.isBlurry ? Color.orange : Color.green)
+                                    .frame(width: 6, height: 6)
+                                Text(quality.isBlurry ? "Weich \(quality.sharpnessPercent)%" : "Scharf \(quality.sharpnessPercent)%")
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(quality.isBlurry ? Color.orange.opacity(0.32) : Color.white.opacity(0.14), in: Capsule())
+                        }
+
+                        Button {
+                            isLoupe100Active.toggle()
+                        } label: {
+                            Text("100%")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .foregroundStyle(isLoupe100Active ? theme.onAccent : .white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(isLoupe100Active ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("100 %-Fokus-Loupe (Z)")
+
+                        Button {
+                            showHistogramHUD.toggle()
+                        } label: {
+                            Image(systemName: "chart.bar.fill")
+                                .foregroundStyle(showHistogramHUD ? theme.onAccent : .white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(showHistogramHUD ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Belichtungshistogramm (H)")
+
+                        Button {
+                            showFocusPeaking.toggle()
+                        } label: {
+                            Image(systemName: "scope")
+                                .foregroundStyle(showFocusPeaking ? theme.onAccent : .white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(showFocusPeaking ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fokus-Peaking (P)")
+                    } else {
+                        Button {
+                            applyDLogMLut.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "film.stack")
+                                Text("D-Log M")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(applyDLogMLut ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Live Rec.709-Farbvorschau für DJI D-Log-M-Videos")
+                    }
+
+                    if canCompare {
+                        Button {
+                            isCompareMode.toggle()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "rectangle.split.2x1")
+                                Text(isCompareMode ? "Einzel" : "Vergleich")
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(isCompareMode ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("2-Bild-Direktvergleich umschalten (C)")
+                    }
+
+                    Toggle(isOn: $autoAdvanceOnCull) {
+                        Text("Auto-Weiter")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .toggleStyle(.checkbox)
+                    .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
+                } else {
+                    // Compact overflow menu on narrow screens
+                    Menu {
+                        if item.mediaKind == .photo {
+                            Button { isLoupe100Active.toggle() } label: {
+                                Label(isLoupe100Active ? "100 %-Loupe aus (Z)" : "100 %-Loupe an (Z)", systemImage: "magnifyingglass")
+                            }
+                            Button { showHistogramHUD.toggle() } label: {
+                                Label(showHistogramHUD ? "Histogramm aus (H)" : "Histogramm an (H)", systemImage: "chart.bar.fill")
+                            }
+                            Button { showFocusPeaking.toggle() } label: {
+                                Label(showFocusPeaking ? "Fokus-Peaking aus (P)" : "Fokus-Peaking an (P)", systemImage: "scope")
+                            }
+                            if canCompare {
+                                Button { isCompareMode.toggle() } label: {
+                                    Label(isCompareMode ? "Einzelansicht (C)" : "2-Bild-Vergleich (C)", systemImage: "rectangle.split.2x1")
+                                }
+                            }
+                        } else {
+                            Button { applyDLogMLut.toggle() } label: {
+                                Label(applyDLogMLut ? "D-Log M aus" : "D-Log M Rec.709", systemImage: "film.stack")
+                            }
+                        }
+                        Divider()
+                        Button { autoAdvanceOnCull.toggle() } label: {
+                            Label(autoAdvanceOnCull ? "Auto-Weiter ✓" : "Auto-Weiter", systemImage: "forward.end")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(.white.opacity(0.14), in: Circle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
 
                 Button {
-                    applyDLogMLut.toggle()
+                    onClose()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "film.stack")
-                        Text("D-Log M")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(applyDLogMLut ? theme.onAccent : .white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(applyDLogMLut ? theme.accent : Color.white.opacity(0.14), in: Capsule())
+                    Label("Schliessen", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.18), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Live Rec.709-Farbvorschau für DJI D-Log-M-Videos")
+                .help("Schliessen (Esc)")
             }
-
-            if canCompare {
-                Button {
-                    isCompareMode.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "rectangle.split.2x1")
-                        Text(isCompareMode ? "Einzelansicht" : "Vergleichen")
-                        Text("C")
-                            .font(.caption2.weight(.bold).monospaced())
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 3))
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(isCompareMode ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("2-Bild-Direktvergleich umschalten (C)")
-            }
-
-            Toggle(isOn: $autoAdvanceOnCull) {
-                Text("Auto-Weiter")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            .toggleStyle(.checkbox)
-            .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
-
-            Button {
-                onClose()
-            } label: {
-                Label("Schliessen", systemImage: "xmark")
-                    .labelStyle(.iconOnly)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.15), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Schliessen (Leertaste / Esc)")
+            .fixedSize()
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(.black.opacity(0.45))
+        .padding(.horizontal, isCompact ? 12 : 18)
+        .padding(.vertical, 10)
+        .background(.black.opacity(0.58))
     }
 
     // MARK: - Side-by-Side Compare Stage
 
-    private func compareStage(secondaryGroup: IngestDisplayGroup) -> some View {
-        HStack(spacing: 12) {
+    private func compareStage(secondaryGroup: IngestDisplayGroup, isCompact: Bool) -> some View {
+        HStack(spacing: isCompact ? 8 : 12) {
             comparePane(
                 title: item.filename,
                 badge: group.formatBadge,
@@ -362,7 +410,7 @@ struct IngestLightboxView: View {
                 onSelectDecision: { dec in onCompareDecisionChange?(dec) }
             )
         }
-        .padding(.horizontal, 62)
+        .padding(.horizontal, isCompact ? 10 : 62)
         .padding(.vertical, 10)
     }
 
@@ -432,12 +480,13 @@ struct IngestLightboxView: View {
     // MARK: - Single Media Stage
 
     @ViewBuilder
-    private var mediaStage: some View {
+    private func mediaStage(isCompact: Bool) -> some View {
+        let hPad: CGFloat = isCompact ? 10 : 60
         if item.mediaKind == .video {
             if let videoURL {
                 VideoPlayerView(url: videoURL, applyDLogMLut: applyDLogMLut, controller: videoController)
-                    .padding(.horizontal, 64)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, hPad)
+                    .padding(.vertical, isCompact ? 8 : 12)
             } else if let previewError {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle")
@@ -453,7 +502,7 @@ struct IngestLightboxView: View {
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .opacity(0.45)
-                            .padding(.horizontal, 64)
+                            .padding(.horizontal, hPad)
                     }
                     VStack(spacing: 10) {
                         ProgressView()
@@ -472,7 +521,7 @@ struct IngestLightboxView: View {
                     focusPeakingOverlay: showFocusPeaking ? focusPeakingImage : nil,
                     isLoupe100Active: $isLoupe100Active
                 )
-                .padding(.horizontal, 56)
+                .padding(.horizontal, hPad)
                 .padding(.vertical, 8)
             } else if let previewError {
                 VStack(spacing: 10) {
@@ -492,26 +541,29 @@ struct IngestLightboxView: View {
 
     // MARK: - Bottom Culling Bar
 
-    private var bottomDecisionBar: some View {
-        HStack(spacing: 12) {
+    private func bottomDecisionBar(isCompact: Bool) -> some View {
+        HStack(spacing: isCompact ? 8 : 12) {
             ForEach(IngestDecision.allCases) { option in
                 let isActive = decision == option
                 Button {
                     onDecisionChange(option)
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: isCompact ? 5 : 7) {
                         Image(systemName: option.systemImage)
                         Text(option.label)
-                            .fontWeight(.medium)
-                        Text(option.shortcutHint)
-                            .font(.caption2.weight(.bold).monospaced())
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(.white.opacity(isActive ? 0.25 : 0.12), in: RoundedRectangle(cornerRadius: 4))
+                            .font(isCompact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                            .lineLimit(1)
+                        if !isCompact {
+                            Text(option.shortcutHint)
+                                .font(.caption2.weight(.bold).monospaced())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(isActive ? 0.25 : 0.12), in: RoundedRectangle(cornerRadius: 4))
+                        }
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, isCompact ? 10 : 14)
+                    .padding(.vertical, isCompact ? 7 : 8)
                     .background(
                         isActive ? option.tintColor : Color.white.opacity(0.12),
                         in: Capsule()
@@ -524,17 +576,19 @@ struct IngestLightboxView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 14)
+        .padding(.horizontal, 10)
+        .padding(.vertical, isCompact ? 10 : 14)
         .frame(maxWidth: .infinity)
-        .background(.black.opacity(0.55))
+        .background(.black.opacity(0.58))
     }
 
-    private func navArrowButton(systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func navArrowButton(systemImage: String, disabled: Bool, isCompact: Bool, action: @escaping () -> Void) -> some View {
+        let size: CGFloat = isCompact ? 34 : 42
+        return Button(action: action) {
             Image(systemName: systemImage)
-                .font(.title2.weight(.semibold))
+                .font(isCompact ? .body.weight(.semibold) : .title2.weight(.semibold))
                 .foregroundStyle(.white.opacity(disabled ? 0.25 : 0.9))
-                .frame(width: 42, height: 42)
+                .frame(width: size, height: size)
                 .background(.black.opacity(0.45), in: Circle())
         }
         .buttonStyle(.plain)

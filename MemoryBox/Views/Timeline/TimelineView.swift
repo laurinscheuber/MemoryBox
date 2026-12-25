@@ -27,7 +27,8 @@ struct TimelineView: View {
     @State private var lastSelectedAnchorID: String?
     @State private var collapsedDayKeys: Set<String> = []
     @State private var hoveredScrubberDayKey: String?
-    @State private var scrollToDayRequest: String?
+    @State private var scrollToTargetID: String?
+    @State private var currentGridColumns: Int = 4
     @State private var dateCorrectionService = DateCorrectionService()
     @State private var bulkDateRequest: BulkDateEditRequest?
     @State private var heroCoverImage: NSImage?
@@ -70,6 +71,14 @@ struct TimelineView: View {
             }
             .onAppear {
                 refreshFilteredGroups()
+                DispatchQueue.main.async {
+                    KeyboardFocusHelper.resignTextFocus()
+                }
+            }
+            .onChange(of: lightboxItemID) { _, newValue in
+                if newValue != nil {
+                    KeyboardFocusHelper.resignTextFocus()
+                }
             }
             .onChange(of: filterRefreshKey) { _, _ in
                 refreshFilteredGroups()
@@ -157,56 +166,73 @@ struct TimelineView: View {
         let showFloatingPill = lightboxItemID == nil && (isSelectionMode || selectedItemIDs.count >= 2)
         let pillBottomPadding: CGFloat = toastManager.currentToast != nil ? 74 : 20
 
-        return ZStack {
-            if tripStore.targetFolderURL == nil {
-                onboardingView
-            } else {
-                VStack(spacing: 0) {
-                    filterToolbar
-                    Divider()
-                        .overlay(theme.border)
-                    if applePhotos.isBusy, let progress = applePhotos.uploadProgress {
-                        applePhotosProgressBanner(progress)
-                        Divider().overlay(theme.border)
+        return GeometryReader { geo in
+            let width = geo.size.width
+            let isCompactToolbar = width < 760
+            let isCompactLayout = width < 640
+            let tileMin: CGFloat = isCompactLayout ? 144 : 192
+            let tileSpacing: CGFloat = isCompactLayout ? 10 : 14
+            let horizontalInset: CGFloat = dayGroups.count >= 3 ? (isCompactLayout ? 36 : 54) : (isCompactLayout ? 24 : 40)
+            let usableGridWidth = max(160, width - horizontalInset)
+            let computedColumns = max(1, Int((usableGridWidth + tileSpacing) / (tileMin + tileSpacing)))
+
+            ZStack {
+                if tripStore.targetFolderURL == nil {
+                    onboardingView
+                } else {
+                    VStack(spacing: 0) {
+                        filterToolbar(isCompact: isCompactToolbar)
+                        Divider()
+                            .overlay(theme.border)
+                        if applePhotos.isBusy, let progress = applePhotos.uploadProgress {
+                            applePhotosProgressBanner(progress)
+                            Divider().overlay(theme.border)
+                        }
+                        if dateCorrectionService.isRunning, let progress = dateCorrectionService.progress {
+                            dateCorrectionProgressBanner(progress)
+                            Divider().overlay(theme.border)
+                        }
+                        timelineContent(isCompact: isCompactLayout)
                     }
-                    if dateCorrectionService.isRunning, let progress = dateCorrectionService.progress {
-                        dateCorrectionProgressBanner(progress)
-                        Divider().overlay(theme.border)
+                }
+
+                if showFloatingPill {
+                    VStack {
+                        Spacer()
+                        floatingMultiSelectPill(isCompact: width < 680)
+                            .padding(.bottom, pillBottomPadding)
                     }
-                    timelineContent
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(8)
+                }
+
+                if let currentItem = lightboxItem {
+                    let currentIndex = flattenedVisibleItems.firstIndex(where: { $0.id == currentItem.id }) ?? 0
+                    LibraryLightboxView(
+                        item: currentItem,
+                        index: currentIndex,
+                        totalCount: flattenedVisibleItems.count,
+                        tripStore: tripStore,
+                        applePhotos: applePhotos,
+                        onPrevious: {
+                            navigateLightbox(by: -1)
+                        },
+                        onNext: {
+                            navigateLightbox(by: 1)
+                        },
+                        onClose: {
+                            lightboxItemID = nil
+                        }
+                    )
+                    .transition(.opacity)
+                    .zIndex(10)
                 }
             }
-
-            if showFloatingPill {
-                VStack {
-                    Spacer()
-                    floatingMultiSelectPill
-                        .padding(.bottom, pillBottomPadding)
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .zIndex(8)
+            .onAppear {
+                currentGridColumns = computedColumns
             }
-
-            if let currentItem = lightboxItem {
-                let currentIndex = flattenedVisibleItems.firstIndex(where: { $0.id == currentItem.id }) ?? 0
-                LibraryLightboxView(
-                    item: currentItem,
-                    index: currentIndex,
-                    totalCount: flattenedVisibleItems.count,
-                    tripStore: tripStore,
-                    applePhotos: applePhotos,
-                    onPrevious: {
-                        navigateLightbox(by: -1)
-                    },
-                    onNext: {
-                        navigateLightbox(by: 1)
-                    },
-                    onClose: {
-                        lightboxItemID = nil
-                    }
-                )
-                .transition(.opacity)
-                .zIndex(10)
+            .onChange(of: computedColumns) { _, newCols in
+                currentGridColumns = newCols
             }
         }
     }
@@ -327,7 +353,7 @@ struct TimelineView: View {
 
     // MARK: - Uncluttered Crisp Retina Trip Cover Hero Banner
 
-    private var tripHeroBanner: some View {
+    private func tripHeroBanner(isCompact: Bool) -> some View {
         let totalPhotos = tripStore.totalPhotoCount
         let totalVideos = tripStore.totalVideoCount
         let totalDays = tripStore.chronologicalDayGroups.count
@@ -341,12 +367,13 @@ struct TimelineView: View {
                     Text(rangeText)
                         .font(theme.metaFont(size: 11))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(.black.opacity(0.38), in: Capsule())
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 8)
 
                 Menu {
                     Button {
@@ -384,24 +411,24 @@ struct TimelineView: View {
                 .help("Titelbild, Design & Export")
             }
 
-            Spacer(minLength: 24)
+            Spacer(minLength: isCompact ? 14 : 24)
 
             // Bottom title & live trip stats cleanly anchored over subtle readability scrim
-            HStack(alignment: .bottom, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 7) {
                     Text(favoritesOnlyMode ? "Favoriten · \(tripStore.targetFolderName)" : tripStore.targetFolderName)
-                        .font(theme.heroTitleFont(size: 32))
+                        .font(theme.heroTitleFont(size: isCompact ? 24 : 32))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                         .lineLimit(1)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         heroStatPill(icon: "calendar", text: "\(totalDays) \(totalDays == 1 ? "Tag" : "Tage")")
                         heroStatPill(icon: "photo", text: "\(totalPhotos) Fotos")
                         if totalVideos > 0 {
                             heroStatPill(icon: "video", text: "\(totalVideos) Videos")
                         }
-                        if mappedStops > 0 {
+                        if !isCompact && mappedStops > 0 {
                             heroStatPill(icon: "map", text: "\(mappedStops) Orte")
                         }
                     }
@@ -410,10 +437,10 @@ struct TimelineView: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 18)
+        .padding(.horizontal, isCompact ? 14 : 22)
+        .padding(.vertical, isCompact ? 14 : 18)
         .frame(maxWidth: .infinity)
-        .frame(height: 232)
+        .frame(height: isCompact ? 176 : 232)
         .background {
             ZStack {
                 theme.heroGradient
@@ -461,227 +488,254 @@ struct TimelineView: View {
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
     }
 
-    // MARK: - Calm Single-Row Filter Toolbar
+    // MARK: - Responsive Filter Toolbar
 
     private var hasActiveSecondaryFilters: Bool {
         !selectedCamera.isEmpty || minRatingFilter > 0 || sortOrder != .newestFirst
     }
 
-    private var filterToolbar: some View {
-        HStack(spacing: 10) {
-            // Search field
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Ort, Titel, Notiz suchen…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .frame(minWidth: 150, maxWidth: 210)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(theme.border, lineWidth: 1)
-            )
-
-            if !favoritesOnlyMode {
-                Picker("Medienfilter", selection: $mediaFilter) {
-                    ForEach(LibraryMediaFilter.allCases) { option in
-                        Text(option.label).tag(option)
+    private func filterToolbar(isCompact: Bool) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: isCompact ? 7 : 10) {
+                // Search field
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Ort, Titel, Notiz suchen…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .frame(minWidth: isCompact ? 90 : 150, maxWidth: isCompact ? .infinity : 210)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 310)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(theme.border, lineWidth: 1)
+                )
+
+                if !isCompact && !favoritesOnlyMode {
+                    mediaFilterPicker
+                        .frame(maxWidth: 310)
+                }
+
+                filterPopoverButton(isCompact: isCompact)
+
+                if tripStore.isScanningLibrary {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .help("Scanne Reiseordner…")
+                }
+
+                if !isCompact {
+                    Spacer(minLength: 8)
+                }
+
+                applePhotosToolbarButton(isCompact: isCompact)
+                timelineActionsMenu
             }
 
-            // Consolidated Filter & Sort Popover (Camera, Stars, Sort Order)
-            Button {
-                showingFilterPopover.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: hasActiveSecondaryFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .foregroundStyle(hasActiveSecondaryFilters ? theme.accent : .secondary)
+            if isCompact && !favoritesOnlyMode {
+                mediaFilterPicker
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, isCompact ? 12 : 18)
+        .padding(.vertical, isCompact ? 8 : 10)
+        .background(theme.cardBackground.opacity(0.9))
+    }
+
+    private var mediaFilterPicker: some View {
+        Picker("Medienfilter", selection: $mediaFilter) {
+            ForEach(LibraryMediaFilter.allCases) { option in
+                Text(option.label).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private func filterPopoverButton(isCompact: Bool) -> some View {
+        Button {
+            showingFilterPopover.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: hasActiveSecondaryFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .foregroundStyle(hasActiveSecondaryFilters ? theme.accent : .secondary)
+                if !isCompact {
                     Text("Filter")
                 }
             }
-            .buttonStyle(.bordered)
-            .popover(isPresented: $showingFilterPopover, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Filter & Sortierung")
-                        .font(.headline)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Kamera")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Picker("Kamera", selection: $selectedCamera) {
-                            Text("Alle Kameras").tag("")
-                            ForEach(tripStore.availableCameraModels, id: \.self) { model in
-                                Text(model).tag(model)
-                            }
-                        }
-                        .labelsHidden()
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Mindestbewertung")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Picker("Bewertung", selection: $minRatingFilter) {
-                            Text("Alle Sterne").tag(0)
-                            Text("★ 3+").tag(3)
-                            Text("★ 4+").tag(4)
-                            Text("★ 5").tag(5)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Sortierung")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Picker("Sortierung", selection: $sortOrder) {
-                            ForEach(DaySortOrder.allCases) { order in
-                                Text(order.label).tag(order)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    if hasActiveSecondaryFilters {
-                        Button("Zurücksetzen") {
-                            selectedCamera = ""
-                            minRatingFilter = 0
-                            sortOrder = .newestFirst
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(14)
-                .frame(width: 280)
-            }
-            .help("Nach Kamera, Sternen filtern oder Reihenfolge ändern")
-
-            if tripStore.isScanningLibrary {
-                ProgressView()
-                    .controlSize(.mini)
-                    .help("Scanne Reiseordner…")
-            }
-
-            Spacer(minLength: 8)
-
-            // Apple Photos Sync (single direct entry point with live badge)
-            Button {
-                showingApplePhotosPopover.toggle()
-            } label: {
-                let unsynced = tripStore.unsyncedApplePhotosTotalCount
-                let pendingPull = applePhotos.pendingPullCount
-                let lowRes = applePhotos.lowResolutionPhotos(in: tripStore).count
-                let badgeCount = pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced)
-                HStack(spacing: 5) {
-                    Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
-                        .foregroundStyle(lowRes > 0 ? Color.orange : (badgeCount > 0 ? theme.accent : Color.green))
-                    Text("Apple Fotos")
-                    if badgeCount > 0 {
-                        Text("\(badgeCount)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(theme.onAccent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background((pendingPull > 0 || lowRes > 0) ? Color.orange : theme.accent, in: Capsule())
-                    }
-                }
-            }
-            .buttonStyle(.bordered)
-            .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
-                ApplePhotosSettingsPopover(
-                    tripStore: tripStore,
-                    applePhotos: applePhotos,
-                    showBulkUploadAction: true
-                )
-            }
-            .help("Apple-Fotos Zwei-Wege-Sync & Qualität verwalten")
-
-            // Consolidated Actions Menu (replaces 4 separate toolbar buttons)
-            Menu {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isSelectionMode.toggle()
-                        if !isSelectionMode {
-                            selectedItemIDs.removeAll()
-                            lastSelectedAnchorID = nil
-                        }
-                    }
-                } label: {
-                    Label(isSelectionMode ? "Auswahl beenden" : "Mehrfachauswahl", systemImage: "checkmark.circle")
-                }
-
-                if !dayGroups.isEmpty {
-                    let allCollapsed = collapsedDayKeys.count >= dayGroups.count
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            if allCollapsed {
-                                collapsedDayKeys.removeAll()
-                            } else {
-                                collapsedDayKeys = Set(dayGroups.map(\.dayKey))
-                            }
-                        }
-                    } label: {
-                        Label(allCollapsed ? "Alle Tage ausklappen" : "Alle Tage einklappen", systemImage: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
-                    }
-                }
-
-                Button {
-                    openBulkDateCorrectionForCurrentScope()
-                } label: {
-                    Label("Datum & Uhrzeit korrigieren…", systemImage: "clock.arrow.2.circlepath")
-                }
-                .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
-
-                Divider()
-
-                Button {
-                    onOpenExport()
-                } label: {
-                    Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
-                }
-
-                Button {
-                    tripStore.scanLibrary()
-                } label: {
-                    Label("Ordner neu scannen", systemImage: "arrow.clockwise")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderedButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Weitere Aktionen: Auswählen, Datum korrigieren, Export & Neu scannen")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(theme.cardBackground.opacity(0.9))
+        .buttonStyle(.bordered)
+        .fixedSize()
+        .popover(isPresented: $showingFilterPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Filter & Sortierung")
+                    .font(.headline)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Kamera")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Kamera", selection: $selectedCamera) {
+                        Text("Alle Kameras").tag("")
+                        ForEach(tripStore.availableCameraModels, id: \.self) { model in
+                            Text(model).tag(model)
+                        }
+                    }
+                    .labelsHidden()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Mindestbewertung")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Bewertung", selection: $minRatingFilter) {
+                        Text("Alle Sterne").tag(0)
+                        Text("★ 3+").tag(3)
+                        Text("★ 4+").tag(4)
+                        Text("★ 5").tag(5)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Sortierung")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Sortierung", selection: $sortOrder) {
+                        ForEach(DaySortOrder.allCases) { order in
+                            Text(order.label).tag(order)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                if hasActiveSecondaryFilters {
+                    Button("Zurücksetzen") {
+                        selectedCamera = ""
+                        minRatingFilter = 0
+                        sortOrder = .newestFirst
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(14)
+            .frame(width: 280)
+        }
+        .help("Nach Kamera, Sternen filtern oder Reihenfolge ändern")
+    }
+
+    private func applePhotosToolbarButton(isCompact: Bool) -> some View {
+        Button {
+            showingApplePhotosPopover.toggle()
+        } label: {
+            let unsynced = tripStore.unsyncedApplePhotosTotalCount
+            let pendingPull = applePhotos.pendingPullCount
+            let lowRes = applePhotos.lowResolutionPhotos(in: tripStore).count
+            let badgeCount = pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced)
+            HStack(spacing: 5) {
+                Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
+                    .foregroundStyle(lowRes > 0 ? Color.orange : (badgeCount > 0 ? theme.accent : Color.green))
+                if !isCompact {
+                    Text("Apple Fotos")
+                }
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background((pendingPull > 0 || lowRes > 0) ? Color.orange : theme.accent, in: Capsule())
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .fixedSize()
+        .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
+            ApplePhotosSettingsPopover(
+                tripStore: tripStore,
+                applePhotos: applePhotos,
+                showBulkUploadAction: true
+            )
+        }
+        .help("Apple-Fotos Zwei-Wege-Sync & Qualität verwalten")
+    }
+
+    private var timelineActionsMenu: some View {
+        Menu {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isSelectionMode.toggle()
+                    if !isSelectionMode {
+                        selectedItemIDs.removeAll()
+                        lastSelectedAnchorID = nil
+                    }
+                }
+            } label: {
+                Label(isSelectionMode ? "Auswahl beenden" : "Mehrfachauswahl", systemImage: "checkmark.circle")
+            }
+
+            if !dayGroups.isEmpty {
+                let allCollapsed = collapsedDayKeys.count >= dayGroups.count
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if allCollapsed {
+                            collapsedDayKeys.removeAll()
+                        } else {
+                            collapsedDayKeys = Set(dayGroups.map(\.dayKey))
+                        }
+                    }
+                } label: {
+                    Label(allCollapsed ? "Alle Tage ausklappen" : "Alle Tage einklappen", systemImage: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                }
+            }
+
+            Button {
+                openBulkDateCorrectionForCurrentScope()
+            } label: {
+                Label("Datum & Uhrzeit korrigieren…", systemImage: "clock.arrow.2.circlepath")
+            }
+            .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
+
+            Divider()
+
+            Button {
+                onOpenExport()
+            } label: {
+                Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
+            }
+
+            Button {
+                tripStore.scanLibrary()
+            } label: {
+                Label("Ordner neu scannen", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderedButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Weitere Aktionen: Auswählen, Datum korrigieren, Export & Neu scannen")
     }
 
     // MARK: - Day List Content
 
     @ViewBuilder
-    private var timelineContent: some View {
+    private func timelineContent(isCompact: Bool) -> some View {
         if tripStore.isScanningLibrary && tripStore.libraryItems.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
@@ -693,7 +747,7 @@ struct TimelineView: View {
         } else if dayGroups.isEmpty {
             ScrollView {
                 VStack(spacing: 24) {
-                    tripHeroBanner
+                    tripHeroBanner(isCompact: isCompact)
 
                     VStack(spacing: 10) {
                         Image(systemName: favoritesOnlyMode ? "star" : "photo.on.rectangle.angled")
@@ -721,14 +775,14 @@ struct TimelineView: View {
                     .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
                 }
-                .padding(20)
+                .padding(isCompact ? 12 : 20)
             }
         } else {
             ScrollViewReader { scrollProxy in
                 ZStack(alignment: .trailing) {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 22) {
-                            tripHeroBanner
+                        LazyVStack(alignment: .leading, spacing: isCompact ? 16 : 22) {
+                            tripHeroBanner(isCompact: isCompact)
 
                             ForEach(dayGroups) { group in
                                 DaySectionView(
@@ -737,6 +791,7 @@ struct TimelineView: View {
                                     tripStore: tripStore,
                                     applePhotos: applePhotos,
                                     isCollapsed: collapsedDayKeys.contains(group.dayKey),
+                                    isCompactWidth: isCompact,
                                     isSelectionMode: isSelectionMode || selectedItemIDs.count >= 2,
                                     selectedIDs: selectedItemIDs,
                                     focusedItemID: focusedItemID,
@@ -751,9 +806,11 @@ struct TimelineView: View {
                                         handleGridSingleClick(item, isCmd: isCmd, isShift: isShift)
                                     },
                                     onToggleSelection: { item, extendRange in
+                                        KeyboardFocusHelper.resignTextFocus()
                                         toggleItemSelection(item, extendRange: extendRange)
                                     },
                                     onToggleSelectDay: { dayItems in
+                                        KeyboardFocusHelper.resignTextFocus()
                                         toggleDaySelection(dayItems)
                                     },
                                     onCorrectDayDates: { day in
@@ -775,6 +832,7 @@ struct TimelineView: View {
                                         }
                                     },
                                     onOpenItem: { item in
+                                        KeyboardFocusHelper.resignTextFocus()
                                         focusedItemID = item.id
                                         lightboxItemID = item.id
                                     },
@@ -792,24 +850,24 @@ struct TimelineView: View {
                                 .id(group.dayKey)
                             }
                         }
-                        .padding(.leading, 20)
-                        .padding(.trailing, dayGroups.count >= 3 ? 34 : 20)
-                        .padding(.vertical, 20)
+                        .padding(.leading, isCompact ? 12 : 20)
+                        .padding(.trailing, dayGroups.count >= 3 ? (isCompact ? 24 : 34) : (isCompact ? 12 : 20))
+                        .padding(.vertical, isCompact ? 12 : 20)
                         .padding(.bottom, (isSelectionMode || selectedItemIDs.count >= 2) ? 68 : 0)
                     }
 
                     // Sleek right-edge Date Scrubber when trip spans 3+ days
                     if dayGroups.count >= 3 && lightboxItemID == nil {
                         dateScrubberBar(scrollProxy: scrollProxy)
-                            .padding(.trailing, 6)
+                            .padding(.trailing, isCompact ? 2 : 6)
                     }
                 }
-                .onChange(of: scrollToDayRequest) { _, targetDayKey in
-                    guard let targetDayKey else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(targetDayKey, anchor: .top)
+                .onChange(of: scrollToTargetID) { _, targetID in
+                    guard let targetID else { return }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        scrollProxy.scrollTo(targetID, anchor: .center)
                     }
-                    scrollToDayRequest = nil
+                    scrollToTargetID = nil
                 }
             }
         }
@@ -927,14 +985,15 @@ struct TimelineView: View {
 
     // MARK: - Floating Multi-Select Action Pill
 
-    private var floatingMultiSelectPill: some View {
+    private func floatingMultiSelectPill(isCompact: Bool) -> some View {
         let chosen = selectedLibraryItems
-        return HStack(spacing: 10) {
+        return HStack(spacing: isCompact ? 6 : 10) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(theme.accent)
 
-            Text(chosen.isEmpty ? "Bilder anklicken" : "\(chosen.count) ausgewählt")
+            Text(chosen.isEmpty ? "Auswählen" : (isCompact ? "\(chosen.count)" : "\(chosen.count) ausgewählt"))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                .fixedSize()
 
             Divider().frame(height: 18)
 
@@ -945,26 +1004,41 @@ struct TimelineView: View {
                     allowCameraScopeFilter: true
                 )
             } label: {
-                Label("Datum", systemImage: "clock.arrow.2.circlepath")
+                if isCompact {
+                    Image(systemName: "clock.arrow.2.circlepath")
+                } else {
+                    Label("Datum", systemImage: "clock.arrow.2.circlepath")
+                }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .disabled(chosen.isEmpty || dateCorrectionService.isRunning)
+            .help("Datum & Uhrzeit für Auswahl korrigieren")
 
             ShareSheetButton(items: { chosen.map(\.url) }, disabled: chosen.isEmpty) {
-                Label("Teilen", systemImage: "square.and.arrow.up")
+                if isCompact {
+                    Image(systemName: "square.and.arrow.up")
+                } else {
+                    Label("Teilen", systemImage: "square.and.arrow.up")
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("Auswahl teilen")
 
             Button {
                 applePhotos.startLibraryUpload(items: chosen, tripStore: tripStore)
             } label: {
-                Label("In Fotos", systemImage: "icloud.and.arrow.up")
+                if isCompact {
+                    Image(systemName: "icloud.and.arrow.up")
+                } else {
+                    Label("In Fotos", systemImage: "icloud.and.arrow.up")
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(chosen.isEmpty || applePhotos.isBusy)
+            .help("In Apple Fotos hochladen")
 
             Button {
                 let paths = chosen.map(\.relativePath)
@@ -978,11 +1052,16 @@ struct TimelineView: View {
                     action: { undoManager?.undo() }
                 )
             } label: {
-                Label("Favorit", systemImage: "star.fill")
+                if isCompact {
+                    Image(systemName: "star.fill")
+                } else {
+                    Label("Favorit", systemImage: "star.fill")
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(chosen.isEmpty)
+            .help("Als Favorit markieren")
 
             Button {
                 selectedItemIDs.removeAll()
@@ -997,14 +1076,15 @@ struct TimelineView: View {
             .controlSize(.small)
             .help("Auswahl aufheben (Esc)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, isCompact ? 10 : 14)
+        .padding(.vertical, 8)
         .background(.ultraThickMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(theme.accent.opacity(0.45), lineWidth: 1))
         .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
     }
 
     private func handleGridSingleClick(_ item: LibraryMediaItem, isCmd: Bool, isShift: Bool) {
+        KeyboardFocusHelper.resignTextFocus()
         if isShift {
             toggleItemSelection(item, extendRange: true)
             focusedItemID = item.id
@@ -1229,11 +1309,11 @@ struct TimelineView: View {
             return true
 
         case .upArrow:
-            moveGridFocus(by: -4)
+            moveGridFocus(by: -max(1, currentGridColumns))
             return true
 
         case .downArrow:
-            moveGridFocus(by: 4)
+            moveGridFocus(by: max(1, currentGridColumns))
             return true
 
         case .escape:
@@ -1305,16 +1385,12 @@ struct TimelineView: View {
 
         let nextIndex = max(0, min(items.count - 1, currentIndex + delta))
         let nextItem = items[nextIndex]
-        let prevDayKey = (currentIndex >= 0 && currentIndex < items.count) ? items[currentIndex].dayKey : nil
 
         collapsedDayKeys.remove(nextItem.dayKey)
         focusedItemID = nextItem.id
         selectedItemIDs = [nextItem.id]
         lastSelectedAnchorID = nextItem.id
-
-        if prevDayKey != nextItem.dayKey {
-            scrollToDayRequest = nextItem.dayKey
-        }
+        scrollToTargetID = nextItem.id
     }
 
     // MARK: - Lightbox Keyboard Navigation
@@ -1328,6 +1404,7 @@ struct TimelineView: View {
         lightboxItemID = nextID
         focusedItemID = nextID
         selectedItemIDs = [nextID]
+        scrollToTargetID = nextID
     }
 
     private func handleLightboxKeyCommand(_ command: KeyCommand) -> Bool {
