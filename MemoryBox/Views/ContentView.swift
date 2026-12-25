@@ -8,12 +8,14 @@ struct ContentView: View {
     let backupService: BackupService
     @Bindable var updateService: UpdateService
     @Bindable var themeManager: ThemeManager
+    let toastManager: ToastManager
+    @Bindable var settingsCoordinator: SettingsCoordinator
     @Binding var showingExportSheet: Bool
     @Binding var showingCommandPalette: Bool
-    @Binding var showingSettingsSheet: Bool
-    @Binding var settingsTab: MemoryBoxSettingsTab
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.undoManager) private var undoManager
 
     @State private var selection: SidebarDestination? = .timeline
     @State private var ingestViewModels: [String: IngestViewModel] = [:]
@@ -33,8 +35,8 @@ struct ContentView: View {
                     deviceMonitor: deviceMonitor,
                     updateService: updateService,
                     onOpenSettings: { tab in
-                        settingsTab = tab
-                        showingSettingsSheet = true
+                        settingsCoordinator.selectedTab = tab
+                        openSettings()
                     }
                 )
             } detail: {
@@ -93,7 +95,23 @@ struct ContentView: View {
                 .transition(.opacity)
                 .zIndex(30)
             }
+
+            // Calm floating toast notifications (bottom-center)
+            if let toast = toastManager.currentToast {
+                VStack {
+                    Spacer()
+                    ToastBannerView(
+                        toast: toast,
+                        onAction: { toastManager.performCurrentAction() },
+                        onDismiss: { toastManager.dismiss(id: toast.id) }
+                    )
+                    .padding(.bottom, 22)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(40)
+            }
         }
+        .animation(.spring(duration: 0.25, bounce: 0.15), value: toastManager.currentToast)
         .environment(\.memoryBoxTheme, resolvedTheme)
         .tint(resolvedTheme.accent)
         .preferredColorScheme(resolvedTheme.preferredColorScheme)
@@ -111,8 +129,8 @@ struct ContentView: View {
 
                 Menu {
                     Button {
-                        settingsTab = .design
-                        showingSettingsSheet = true
+                        settingsCoordinator.selectedTab = .design
+                        openSettings()
                     } label: {
                         Label("Design & Titelbild…", systemImage: "paintpalette")
                     }
@@ -125,8 +143,8 @@ struct ContentView: View {
                     .disabled(tripStore.targetFolderURL == nil)
 
                     Button {
-                        settingsTab = .backupAndStorage
-                        showingSettingsSheet = true
+                        settingsCoordinator.selectedTab = .backupAndStorage
+                        openSettings()
                     } label: {
                         Label("Backup-SSD & Speicher…", systemImage: "externaldrive")
                     }
@@ -150,8 +168,8 @@ struct ContentView: View {
                     Divider()
 
                     Button {
-                        settingsTab = .updates
-                        showingSettingsSheet = true
+                        settingsCoordinator.selectedTab = .updates
+                        openSettings()
                         updateService.checkForUpdates(silent: false)
                     } label: {
                         if let update = updateService.availableUpdate {
@@ -176,8 +194,24 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            tripStore.undoManager = undoManager
             applePhotos.attachTripStore(tripStore)
+            applePhotos.onSilentPullCompleted = { outcome in
+                if outcome.downloadedCount > 0 {
+                    toastManager.show(
+                        "\(outcome.downloadedCount) neue Medien aus Apple Fotos synchronisiert",
+                        icon: "icloud.and.arrow.down.fill",
+                        style: .success
+                    )
+                }
+            }
             themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+        }
+        .onChange(of: undoManager) { _, newUndo in
+            tripStore.undoManager = newUndo
+        }
+        .onChange(of: settingsCoordinator.openRequestToken) { _, _ in
+            openSettings()
         }
         .onChange(of: tripStore.targetFolderURL) { _, _ in
             applePhotos.attachTripStore(tripStore)
@@ -189,15 +223,15 @@ struct ContentView: View {
         .onChange(of: themeManager.showingDesignStudio) { _, shouldOpen in
             if shouldOpen {
                 themeManager.showingDesignStudio = false
-                settingsTab = .design
-                showingSettingsSheet = true
+                settingsCoordinator.selectedTab = .design
+                openSettings()
             }
         }
         .onChange(of: updateService.showingUpdateSheet) { _, shouldOpen in
             if shouldOpen {
                 updateService.showingUpdateSheet = false
-                settingsTab = .updates
-                showingSettingsSheet = true
+                settingsCoordinator.selectedTab = .updates
+                openSettings()
             }
         }
         .onChange(of: deviceMonitor.devices) { _, newDevices in
@@ -240,28 +274,43 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingSettingsSheet) {
-            SettingsSheetView(
-                tripStore: tripStore,
-                themeManager: themeManager,
-                backupService: backupService,
-                updateService: updateService,
-                selectedTab: $settingsTab
-            )
-            .environment(\.memoryBoxTheme, resolvedTheme)
-            .tint(resolvedTheme.accent)
-            .preferredColorScheme(resolvedTheme.preferredColorScheme)
-        }
         .sheet(isPresented: $showingExportSheet) {
             TripExportSheetView(tripStore: tripStore)
                 .environment(\.memoryBoxTheme, resolvedTheme)
                 .tint(resolvedTheme.accent)
                 .preferredColorScheme(resolvedTheme.preferredColorScheme)
         }
+        .onChange(of: quickDropService.lastReport?.id) { _, _ in
+            guard let report = quickDropService.lastReport, report.errors.isEmpty else { return }
+            let total = report.importedMediaCount + report.importedGPXCount
+            if total > 0 {
+                toastManager.show(
+                    "\(total) \(total == 1 ? "Datei" : "Dateien") per Drag & Drop importiert",
+                    icon: "arrow.down.doc.fill",
+                    style: .success
+                )
+            } else {
+                toastManager.show(
+                    "Alle abgelegten Dateien waren bereits vorhanden",
+                    icon: "checkmark.circle",
+                    style: .info
+                )
+            }
+            quickDropService.lastReport = nil
+        }
+        .onChange(of: backupService.lastReport?.id) { _, _ in
+            guard let report = backupService.lastReport, report.errors.isEmpty, !report.wasCancelled else { return }
+            toastManager.show(
+                "Backup auf «\(report.destinationName)»: \(report.copiedCount) neu kopiert",
+                icon: "externaldrive.fill.badge.checkmark",
+                style: .success
+            )
+            backupService.lastReport = nil
+        }
         .alert(
-            "Drag & Drop Import abgeschlossen",
+            "Drag & Drop Import mit Hinweisen",
             isPresented: Binding(
-                get: { quickDropService.lastReport != nil },
+                get: { quickDropService.lastReport != nil && !(quickDropService.lastReport?.errors.isEmpty ?? true) },
                 set: { if !$0 { quickDropService.lastReport = nil } }
             ),
             presenting: quickDropService.lastReport
@@ -275,7 +324,10 @@ struct ContentView: View {
         .alert(
             backupReportTitle(backupService.lastReport),
             isPresented: Binding(
-                get: { backupService.lastReport != nil },
+                get: {
+                    guard let r = backupService.lastReport else { return false }
+                    return !r.errors.isEmpty || r.wasCancelled
+                },
                 set: { if !$0 { backupService.lastReport = nil } }
             ),
             presenting: backupService.lastReport
@@ -324,6 +376,7 @@ struct ContentView: View {
                 tripStore: tripStore,
                 applePhotos: applePhotos,
                 themeManager: themeManager,
+                toastManager: toastManager,
                 favoritesOnlyMode: false,
                 onOpenMap: { selection = .map },
                 onOpenExport: { showingExportSheet = true }
@@ -333,6 +386,7 @@ struct ContentView: View {
                 tripStore: tripStore,
                 applePhotos: applePhotos,
                 themeManager: themeManager,
+                toastManager: toastManager,
                 favoritesOnlyMode: true,
                 onOpenMap: { selection = .map },
                 onOpenExport: { showingExportSheet = true }

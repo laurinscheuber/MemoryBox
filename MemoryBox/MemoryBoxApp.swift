@@ -1,5 +1,17 @@
 import SwiftUI
 
+@MainActor
+@Observable
+final class SettingsCoordinator {
+    var selectedTab: MemoryBoxSettingsTab = .design
+    private(set) var openRequestToken: Int = 0
+
+    func open(tab: MemoryBoxSettingsTab) {
+        selectedTab = tab
+        openRequestToken &+= 1
+    }
+}
+
 @main
 struct MemoryBoxApp: App {
     @State private var tripStore = TripStore()
@@ -8,10 +20,10 @@ struct MemoryBoxApp: App {
     @State private var backupService = BackupService()
     @State private var updateService = UpdateService()
     @State private var themeManager = ThemeManager()
+    @State private var toastManager = ToastManager()
+    @State private var settingsCoordinator = SettingsCoordinator()
     @State private var showingExportSheet = false
     @State private var showingCommandPalette = false
-    @State private var showingSettingsSheet = false
-    @State private var settingsTab: MemoryBoxSettingsTab = .design
 
     var body: some Scene {
         WindowGroup("MemoryBox") {
@@ -22,14 +34,19 @@ struct MemoryBoxApp: App {
                 backupService: backupService,
                 updateService: updateService,
                 themeManager: themeManager,
+                toastManager: toastManager,
+                settingsCoordinator: settingsCoordinator,
                 showingExportSheet: $showingExportSheet,
-                showingCommandPalette: $showingCommandPalette,
-                showingSettingsSheet: $showingSettingsSheet,
-                settingsTab: $settingsTab
+                showingCommandPalette: $showingCommandPalette
             )
             .onAppear {
                 deviceMonitor.startMonitoring()
                 applePhotos.refreshAuthorizationStatus()
+                updateService.onBeforeTerminateForUpdate = {
+                    applePhotos.cancelCurrentUpload()
+                    backupService.cancelBackup()
+                    tripStore.flushSaveImmediately()
+                }
                 updateService.checkOnLaunchIfNeeded()
             }
         }
@@ -37,15 +54,8 @@ struct MemoryBoxApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Einstellungen & Design…") {
-                    settingsTab = .design
-                    showingSettingsSheet = true
-                }
-                .keyboardShortcut(",", modifiers: [.command])
-
                 Button("Nach Updates suchen…") {
-                    settingsTab = .updates
-                    showingSettingsSheet = true
+                    settingsCoordinator.open(tab: .updates)
                     updateService.checkForUpdates(silent: false)
                 }
             }
@@ -76,5 +86,43 @@ struct MemoryBoxApp: App {
                 .keyboardShortcut("r", modifiers: [.command])
             }
         }
+
+        Settings {
+            NativeSettingsWindowContainer(
+                tripStore: tripStore,
+                themeManager: themeManager,
+                backupService: backupService,
+                updateService: updateService,
+                settingsCoordinator: settingsCoordinator
+            )
+        }
+    }
+}
+
+private struct NativeSettingsWindowContainer: View {
+    let tripStore: TripStore
+    @Bindable var themeManager: ThemeManager
+    let backupService: BackupService
+    @Bindable var updateService: UpdateService
+    @Bindable var settingsCoordinator: SettingsCoordinator
+
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var resolvedTheme: ResolvedAppTheme {
+        themeManager.resolvedTheme(systemColorScheme: systemColorScheme)
+    }
+
+    var body: some View {
+        SettingsSheetView(
+            tripStore: tripStore,
+            themeManager: themeManager,
+            backupService: backupService,
+            updateService: updateService,
+            selectedTab: $settingsCoordinator.selectedTab,
+            isNativeSettingsWindow: true
+        )
+        .environment(\.memoryBoxTheme, resolvedTheme)
+        .tint(resolvedTheme.accent)
+        .preferredColorScheme(resolvedTheme.preferredColorScheme)
     }
 }

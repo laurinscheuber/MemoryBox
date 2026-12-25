@@ -31,6 +31,7 @@ struct SettingsSheetView: View {
     let backupService: BackupService
     @Bindable var updateService: UpdateService
     @Binding var selectedTab: MemoryBoxSettingsTab
+    var isNativeSettingsWindow: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.memoryBoxTheme) private var theme
@@ -47,16 +48,18 @@ struct SettingsSheetView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
-                Spacer(minLength: 8)
+                if !isNativeSettingsWindow {
+                    Spacer(minLength: 8)
 
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -309,7 +312,14 @@ struct SettingsSheetView: View {
                             }
                             .buttonStyle(.borderedProminent)
 
-                            Button("Auf GitHub ansehen") {
+                            if let dmgURL = release.dmgDownloadURL {
+                                Button("DMG laden") {
+                                    NSWorkspace.shared.open(dmgURL)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Button("Auf GitHub") {
                                 updateService.openReleaseInBrowser(release)
                             }
                             .buttonStyle(.bordered)

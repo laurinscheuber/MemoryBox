@@ -38,11 +38,20 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
     private func installMonitorIfNeeded() {
         guard isEnabled, monitorToken == nil else { return }
         monitorToken = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Do not intercept shortcuts while typing in any text field / editor
-            if let responder = NSApp.keyWindow?.firstResponder,
-               responder is NSTextView || responder is NSTextField
-            {
-                return event
+            // Do not intercept shortcuts when a sheet or the native Settings window is active
+            if let keyWindow = NSApp.keyWindow {
+                if keyWindow.sheetParent != nil {
+                    return event
+                }
+                let winID = keyWindow.identifier?.rawValue.lowercased() ?? ""
+                if winID.contains("settings") {
+                    return event
+                }
+                if let responder = keyWindow.firstResponder,
+                   responder is NSTextView || responder is NSTextField
+                {
+                    return event
+                }
             }
 
             // Do not hijack system shortcuts with Command, Control, or Option modifiers
