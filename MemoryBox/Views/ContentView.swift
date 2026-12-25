@@ -27,6 +27,125 @@ struct ContentView: View {
     }
 
     var body: some View {
+        rootWithEvents
+            .sheet(isPresented: $showingExportSheet) {
+                TripExportSheetView(tripStore: tripStore)
+                    .environment(\.memoryBoxTheme, resolvedTheme)
+                    .tint(resolvedTheme.accent)
+                    .preferredColorScheme(resolvedTheme.preferredColorScheme)
+            }
+            .onChange(of: quickDropService.lastReport?.id) { _, _ in
+                handleQuickDropToast()
+            }
+            .onChange(of: backupService.lastReport?.id) { _, _ in
+                handleBackupToast()
+            }
+            .alert(
+                "Drag & Drop Import mit Hinweisen",
+                isPresented: Binding(
+                    get: { quickDropService.lastReport != nil && !(quickDropService.lastReport?.errors.isEmpty ?? true) },
+                    set: { if !$0 { quickDropService.lastReport = nil } }
+                ),
+                presenting: quickDropService.lastReport
+            ) { _ in
+                Button("OK", role: .cancel) {
+                    quickDropService.lastReport = nil
+                }
+            } message: { report in
+                Text(dropReportMessage(report))
+            }
+            .alert(
+                backupReportTitle(backupService.lastReport),
+                isPresented: Binding(
+                    get: {
+                        guard let r = backupService.lastReport else { return false }
+                        return !r.errors.isEmpty || r.wasCancelled
+                    },
+                    set: { if !$0 { backupService.lastReport = nil } }
+                ),
+                presenting: backupService.lastReport
+            ) { _ in
+                Button("OK", role: .cancel) {
+                    backupService.lastReport = nil
+                }
+            } message: { report in
+                Text(backupReportMessage(report))
+            }
+    }
+
+    private var rootWithEvents: some View {
+        rootZStack
+            .animation(.spring(duration: 0.25, bounce: 0.15), value: toastManager.currentToast)
+            .environment(\.memoryBoxTheme, resolvedTheme)
+            .tint(resolvedTheme.accent)
+            .preferredColorScheme(resolvedTheme.preferredColorScheme)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleFileDrop(providers: providers)
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .automatic) {
+                    Button {
+                        showingCommandPalette.toggle()
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .help("Schnellzugriff / Befehlspalette öffnen (⌘K)")
+
+                    toolbarActionsMenu
+                }
+            }
+            .onAppear {
+                configureLifecycleCallbacks()
+            }
+            .onKeyboardCommand(enabled: true) { command in
+                handleGlobalKeyCommand(command)
+            }
+            .onChange(of: undoManager) { _, newUndo in
+                tripStore.undoManager = newUndo
+            }
+            .onChange(of: settingsCoordinator.openRequestToken) { _, _ in
+                openSettings()
+            }
+            .onChange(of: settingsCoordinator.destinationRequestToken) { _, _ in
+                if let dest = settingsCoordinator.requestedDestination {
+                    selection = dest
+                }
+            }
+            .onChange(of: settingsCoordinator.searchFocusRequestToken) { _, _ in
+                if selection != .timeline && selection != .favorites {
+                    selection = .timeline
+                }
+            }
+            .onChange(of: tripStore.targetFolderURL) { _, _ in
+                applePhotos.attachTripStore(tripStore)
+                themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+            }
+            .onChange(of: tripStore.effectiveCoverImageURL) { _, newCoverURL in
+                themeManager.updateActiveTripCover(newCoverURL)
+            }
+            .onChange(of: themeManager.showingDesignStudio) { _, shouldOpen in
+                if shouldOpen {
+                    themeManager.showingDesignStudio = false
+                    settingsCoordinator.selectedTab = .design
+                    openSettings()
+                }
+            }
+            .onChange(of: updateService.showingUpdateSheet) { _, shouldOpen in
+                if shouldOpen {
+                    updateService.showingUpdateSheet = false
+                    settingsCoordinator.selectedTab = .updates
+                    openSettings()
+                }
+            }
+            .onChange(of: deviceMonitor.devices) { _, newDevices in
+                handleDevicesChanged(newDevices)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomStatusBanner
+            }
+    }
+
+    private var rootZStack: some View {
         ZStack {
             NavigationSplitView {
                 SidebarView(
@@ -45,77 +164,18 @@ struct ContentView: View {
                     .background(canvasBackdrop)
             }
 
-            // Drag & Drop visual dropzone overlay
             if isDropTargeted {
-                ZStack {
-                    Color.black.opacity(0.42)
-                    VStack(spacing: 14) {
-                        Image(systemName: "arrow.down.doc.fill")
-                            .font(.system(size: 44))
-                            .foregroundStyle(resolvedTheme.accent)
-                        Text("Dateien in «\(tripStore.targetFolderName)» ablegen")
-                            .font(resolvedTheme.heroTitleFont(size: 22))
-                        Text("Fotos & Videos werden automatisch in YYYY-MM-DD/ sortiert · .gpx-Dateien direkt auf der Karte geladen.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(32)
-                    .background(resolvedTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(resolvedTheme.accent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
-                    )
-                    .shadow(color: .black.opacity(0.32), radius: 22, y: 8)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                dropzoneOverlay
             }
 
-            // ⌘K Spotlight-style Command Palette overlay
             if showingCommandPalette {
-                ZStack {
-                    Color.black.opacity(0.36)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            showingCommandPalette = false
-                        }
-
-                    CommandPaletteView(
-                        tripStore: tripStore,
-                        deviceMonitor: deviceMonitor,
-                        applePhotos: applePhotos,
-                        themeManager: themeManager,
-                        updateService: updateService,
-                        selection: $selection,
-                        onOpenExport: { showingExportSheet = true },
-                        onOpenShortcuts: { settingsCoordinator.showingShortcutsOverlay = true },
-                        onDismiss: { showingCommandPalette = false }
-                    )
-                    .padding(.top, 56)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                }
-                .transition(.opacity)
-                .zIndex(30)
+                commandPaletteOverlay
             }
 
-            // Keyboard Shortcuts Cheatsheet overlay (? / ⌘/)
             if settingsCoordinator.showingShortcutsOverlay {
-                ZStack {
-                    Color.black.opacity(0.42)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            settingsCoordinator.showingShortcutsOverlay = false
-                        }
-
-                    ShortcutsCheatSheetView {
-                        settingsCoordinator.showingShortcutsOverlay = false
-                    }
-                }
-                .transition(.opacity)
-                .zIndex(35)
+                shortcutsOverlay
             }
 
-            // Calm floating toast notifications (bottom-center)
             if let toast = toastManager.currentToast {
                 VStack {
                     Spacer()
@@ -130,304 +190,293 @@ struct ContentView: View {
                 .zIndex(40)
             }
         }
-        .animation(.spring(duration: 0.25, bounce: 0.15), value: toastManager.currentToast)
-        .environment(\.memoryBoxTheme, resolvedTheme)
-        .tint(resolvedTheme.accent)
-        .preferredColorScheme(resolvedTheme.preferredColorScheme)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleFileDrop(providers: providers)
+    }
+
+    private var dropzoneOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.42)
+            VStack(spacing: 14) {
+                Image(systemName: "arrow.down.doc.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(resolvedTheme.accent)
+                Text("Dateien in «\(tripStore.targetFolderName)» ablegen")
+                    .font(resolvedTheme.heroTitleFont(size: 22))
+                Text("Fotos & Videos werden automatisch in YYYY-MM-DD/ sortiert · .gpx-Dateien direkt auf der Karte geladen.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(32)
+            .background(resolvedTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(resolvedTheme.accent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
+            )
+            .shadow(color: .black.opacity(0.32), radius: 22, y: 8)
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    showingCommandPalette.toggle()
-                } label: {
-                    Image(systemName: "magnifyingglass")
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private var commandPaletteOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.36)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    showingCommandPalette = false
                 }
-                .help("Schnellzugriff / Befehlspalette öffnen (⌘K)")
 
-                Menu {
-                    Button {
-                        settingsCoordinator.selectedTab = .design
-                        openSettings()
-                    } label: {
-                        Label("Design & Titelbild…", systemImage: "paintpalette")
-                    }
+            CommandPaletteView(
+                tripStore: tripStore,
+                deviceMonitor: deviceMonitor,
+                applePhotos: applePhotos,
+                themeManager: themeManager,
+                updateService: updateService,
+                selection: $selection,
+                onOpenExport: { showingExportSheet = true },
+                onOpenShortcuts: { settingsCoordinator.showingShortcutsOverlay = true },
+                onDismiss: { showingCommandPalette = false }
+            )
+            .padding(.top, 56)
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .transition(.opacity)
+        .zIndex(30)
+    }
 
-                    Button {
-                        showingExportSheet = true
-                    } label: {
-                        Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
-                    }
-                    .disabled(tripStore.targetFolderURL == nil)
-
-                    Button {
-                        settingsCoordinator.selectedTab = .backupAndStorage
-                        openSettings()
-                    } label: {
-                        Label("Backup-SSD & Speicher…", systemImage: "externaldrive")
-                    }
-
-                    if tripStore.targetFolderURL != nil {
-                        Button {
-                            tripStore.revealTargetFolderInFinder()
-                        } label: {
-                            Label("Reiseordner im Finder öffnen", systemImage: "folder")
-                        }
-                    }
-
-                    Button {
-                        tripStore.scanLibrary()
-                        deviceMonitor.refreshAll()
-                        applePhotos.refreshPendingPullCount(tripStore: tripStore)
-                    } label: {
-                        Label("Bibliothek & Geräte aktualisieren", systemImage: "arrow.clockwise")
-                    }
-
-                    Button {
-                        settingsCoordinator.showingShortcutsOverlay = true
-                    } label: {
-                        Label("Tastenkürzel-Übersicht (?)", systemImage: "keyboard")
-                    }
-
-                    Divider()
-
-                    Button {
-                        settingsCoordinator.selectedTab = .updates
-                        openSettings()
-                        updateService.checkForUpdates(silent: false)
-                    } label: {
-                        if let update = updateService.availableUpdate {
-                            Label("Update \(update.tagName) installieren…", systemImage: "arrow.down.circle.fill")
-                        } else {
-                            Label("Nach Updates suchen… (v\(updateService.currentVersion))", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "ellipsis.circle")
-                        if updateService.availableUpdate != nil {
-                            Circle()
-                                .fill(resolvedTheme.accent)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 2, y: -2)
-                        }
-                    }
+    private var shortcutsOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.42)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    settingsCoordinator.showingShortcutsOverlay = false
                 }
-                .menuIndicator(.hidden)
-                .help("Einstellungen, Design, Export & Updates")
+
+            ShortcutsCheatSheetView {
+                settingsCoordinator.showingShortcutsOverlay = false
             }
         }
-        .onAppear {
-            tripStore.undoManager = undoManager
-            tripStore.onFavoritesChanged = { paths, isFavorite in
-                applePhotos.syncFavoriteChangeToApplePhotos(
-                    relativePaths: paths,
-                    isFavorite: isFavorite,
-                    tripStore: tripStore
+        .transition(.opacity)
+        .zIndex(35)
+    }
+
+    private var toolbarActionsMenu: some View {
+        Menu {
+            Button {
+                settingsCoordinator.selectedTab = .design
+                openSettings()
+            } label: {
+                Label("Design & Titelbild…", systemImage: "paintpalette")
+            }
+
+            Button {
+                showingExportSheet = true
+            } label: {
+                Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
+            }
+            .disabled(tripStore.targetFolderURL == nil)
+
+            Button {
+                settingsCoordinator.selectedTab = .backupAndStorage
+                openSettings()
+            } label: {
+                Label("Backup-SSD & Speicher…", systemImage: "externaldrive")
+            }
+
+            if tripStore.targetFolderURL != nil {
+                Button {
+                    tripStore.revealTargetFolderInFinder()
+                } label: {
+                    Label("Reiseordner im Finder öffnen", systemImage: "folder")
+                }
+            }
+
+            Button {
+                tripStore.scanLibrary()
+                deviceMonitor.refreshAll()
+                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            } label: {
+                Label("Bibliothek & Geräte aktualisieren", systemImage: "arrow.clockwise")
+            }
+
+            Button {
+                settingsCoordinator.showingShortcutsOverlay = true
+            } label: {
+                Label("Tastenkürzel-Übersicht (?)", systemImage: "keyboard")
+            }
+
+            Divider()
+
+            Button {
+                settingsCoordinator.selectedTab = .updates
+                openSettings()
+                updateService.checkForUpdates(silent: false)
+            } label: {
+                if let update = updateService.availableUpdate {
+                    Label("Update \(update.tagName) installieren…", systemImage: "arrow.down.circle.fill")
+                } else {
+                    Label("Nach Updates suchen… (v\(updateService.currentVersion))", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "ellipsis.circle")
+                if updateService.availableUpdate != nil {
+                    Circle()
+                        .fill(resolvedTheme.accent)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -2)
+                }
+            }
+        }
+        .menuIndicator(.hidden)
+        .help("Einstellungen, Design, Export & Updates")
+    }
+
+    @ViewBuilder
+    private var bottomStatusBanner: some View {
+        if quickDropService.isImporting {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(quickDropService.statusText)
+                    .font(.caption.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(resolvedTheme.cardBackground)
+            .overlay(alignment: .top) {
+                Divider().overlay(resolvedTheme.border)
+            }
+        } else if let errorMessage = tripStore.lastSaveError ?? deviceMonitor.lastErrorMessage {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(errorMessage)
+                    .font(.caption)
+                    .lineLimit(2)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(resolvedTheme.cardBackground)
+            .overlay(alignment: .top) {
+                Divider().overlay(resolvedTheme.border)
+            }
+        }
+    }
+
+    private func configureLifecycleCallbacks() {
+        tripStore.undoManager = undoManager
+        tripStore.onFavoritesChanged = { paths, isFavorite in
+            applePhotos.syncFavoriteChangeToApplePhotos(
+                relativePaths: paths,
+                isFavorite: isFavorite,
+                tripStore: tripStore
+            )
+        }
+        applePhotos.attachTripStore(tripStore)
+        applePhotos.onSilentPullCompleted = { outcome in
+            if outcome.downloadedCount > 0 {
+                toastManager.show(
+                    "\(outcome.downloadedCount) neue Medien aus Apple Fotos synchronisiert",
+                    icon: "icloud.and.arrow.down.fill",
+                    style: .success
                 )
             }
-            applePhotos.attachTripStore(tripStore)
-            applePhotos.onSilentPullCompleted = { outcome in
-                if outcome.downloadedCount > 0 {
-                    toastManager.show(
-                        "\(outcome.downloadedCount) neue Medien aus Apple Fotos synchronisiert",
-                        icon: "icloud.and.arrow.down.fill",
-                        style: .success
-                    )
-                }
-            }
-            applePhotos.onFavoritesSyncCompleted = { outcome in
-                if let err = outcome.errorMessage {
-                    toastManager.show(
-                        "Favoriten-Sync: \(err)",
-                        icon: "exclamationmark.triangle.fill",
-                        style: .warning
-                    )
-                } else if outcome.importedFromPhotos > 0 || outcome.exportedToPhotos > 0 {
-                    var parts: [String] = []
-                    if outcome.importedFromPhotos > 0 {
-                        parts.append("\(outcome.importedFromPhotos) aus Fotos")
-                    }
-                    if outcome.exportedToPhotos > 0 {
-                        parts.append("\(outcome.exportedToPhotos) nach Fotos")
-                    }
-                    toastManager.show(
-                        "Favoriten abgeglichen: \(parts.joined(separator: " · "))",
-                        icon: "heart.fill",
-                        style: .success
-                    )
-                } else if outcome.matchedCount > 0 {
-                    toastManager.show(
-                        "Alle Favoriten sind bereits synchron (\(outcome.matchedCount) Medien geprüft)",
-                        icon: "checkmark.circle.fill",
-                        style: .info
-                    )
-                } else {
-                    toastManager.show(
-                        "Keine passenden Medien in deiner Apple-Fotos-Mediathek gefunden",
-                        icon: "photo.on.rectangle.angled",
-                        style: .info
-                    )
-                }
-            }
-            themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
         }
-        .onKeyboardCommand(enabled: true) { command in
-            if settingsCoordinator.showingShortcutsOverlay {
-                if command == .escape || command == .character("?") {
-                    settingsCoordinator.showingShortcutsOverlay = false
-                    return true
-                }
-                return false
+        applePhotos.onFavoritesSyncCompleted = { outcome in
+            handleFavoritesSyncOutcome(outcome)
+        }
+        themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+    }
+
+    private func handleFavoritesSyncOutcome(_ outcome: ApplePhotosFavoritesSyncOutcome) {
+        if let err = outcome.errorMessage {
+            toastManager.show(
+                "Favoriten-Sync: \(err)",
+                icon: "exclamationmark.triangle.fill",
+                style: .warning
+            )
+        } else if outcome.importedFromPhotos > 0 || outcome.exportedToPhotos > 0 {
+            var parts: [String] = []
+            if outcome.importedFromPhotos > 0 {
+                parts.append("\(outcome.importedFromPhotos) aus Fotos")
             }
-            if command == .character("?") {
-                settingsCoordinator.showingShortcutsOverlay = true
+            if outcome.exportedToPhotos > 0 {
+                parts.append("\(outcome.exportedToPhotos) nach Fotos")
+            }
+            toastManager.show(
+                "Favoriten abgeglichen: \(parts.joined(separator: " · "))",
+                icon: "heart.fill",
+                style: .success
+            )
+        } else if outcome.matchedCount > 0 {
+            toastManager.show(
+                "Alle Favoriten sind bereits synchron (\(outcome.matchedCount) Medien geprüft)",
+                icon: "checkmark.circle.fill",
+                style: .info
+            )
+        } else {
+            toastManager.show(
+                "Keine passenden Medien in deiner Apple-Fotos-Mediathek gefunden",
+                icon: "photo.on.rectangle.angled",
+                style: .info
+            )
+        }
+    }
+
+    private func handleGlobalKeyCommand(_ command: KeyCommand) -> Bool {
+        if settingsCoordinator.showingShortcutsOverlay {
+            if command == .escape || command == .character("?") {
+                settingsCoordinator.showingShortcutsOverlay = false
                 return true
             }
             return false
         }
-        .onChange(of: undoManager) { _, newUndo in
-            tripStore.undoManager = newUndo
+        if command == .character("?") {
+            settingsCoordinator.showingShortcutsOverlay = true
+            return true
         }
-        .onChange(of: settingsCoordinator.openRequestToken) { _, _ in
-            openSettings()
-        }
-        .onChange(of: settingsCoordinator.destinationRequestToken) { _, _ in
-            if let dest = settingsCoordinator.requestedDestination {
-                selection = dest
-            }
-        }
-        .onChange(of: settingsCoordinator.searchFocusRequestToken) { _, _ in
-            if selection != .timeline && selection != .favorites {
-                selection = .timeline
-            }
-        }
-        .onChange(of: tripStore.targetFolderURL) { _, _ in
-            applePhotos.attachTripStore(tripStore)
-            themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
-        }
-        .onChange(of: tripStore.effectiveCoverImageURL) { _, newCoverURL in
-            themeManager.updateActiveTripCover(newCoverURL)
-        }
-        .onChange(of: themeManager.showingDesignStudio) { _, shouldOpen in
-            if shouldOpen {
-                themeManager.showingDesignStudio = false
-                settingsCoordinator.selectedTab = .design
-                openSettings()
-            }
-        }
-        .onChange(of: updateService.showingUpdateSheet) { _, shouldOpen in
-            if shouldOpen {
-                updateService.showingUpdateSheet = false
-                settingsCoordinator.selectedTab = .updates
-                openSettings()
-            }
-        }
-        .onChange(of: deviceMonitor.devices) { _, newDevices in
-            let activeIDs = Set(newDevices.map(\.id))
-            ingestViewModels = ingestViewModels.filter { activeIDs.contains($0.key) }
+        return false
+    }
 
-            if case .device(let currentID) = selection, !activeIDs.contains(currentID) {
-                selection = .timeline
-            }
+    private func handleDevicesChanged(_ newDevices: [ConnectedDevice]) {
+        let activeIDs = Set(newDevices.map(\.id))
+        ingestViewModels = ingestViewModels.filter { activeIDs.contains($0.key) }
+
+        if case .device(let currentID) = selection, !activeIDs.contains(currentID) {
+            selection = .timeline
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if quickDropService.isImporting {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(quickDropService.statusText)
-                        .font(.caption.weight(.medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(resolvedTheme.cardBackground)
-                .overlay(alignment: .top) {
-                    Divider().overlay(resolvedTheme.border)
-                }
-            } else if let errorMessage = tripStore.lastSaveError ?? deviceMonitor.lastErrorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(errorMessage)
-                        .font(.caption)
-                        .lineLimit(2)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(resolvedTheme.cardBackground)
-                .overlay(alignment: .top) {
-                    Divider().overlay(resolvedTheme.border)
-                }
-            }
-        }
-        .sheet(isPresented: $showingExportSheet) {
-            TripExportSheetView(tripStore: tripStore)
-                .environment(\.memoryBoxTheme, resolvedTheme)
-                .tint(resolvedTheme.accent)
-                .preferredColorScheme(resolvedTheme.preferredColorScheme)
-        }
-        .onChange(of: quickDropService.lastReport?.id) { _, _ in
-            guard let report = quickDropService.lastReport, report.errors.isEmpty else { return }
-            let total = report.importedMediaCount + report.importedGPXCount
-            if total > 0 {
-                toastManager.show(
-                    "\(total) \(total == 1 ? "Datei" : "Dateien") per Drag & Drop importiert",
-                    icon: "arrow.down.doc.fill",
-                    style: .success
-                )
-            } else {
-                toastManager.show(
-                    "Alle abgelegten Dateien waren bereits vorhanden",
-                    icon: "checkmark.circle",
-                    style: .info
-                )
-            }
-            quickDropService.lastReport = nil
-        }
-        .onChange(of: backupService.lastReport?.id) { _, _ in
-            guard let report = backupService.lastReport, report.errors.isEmpty, !report.wasCancelled else { return }
+    }
+
+    private func handleQuickDropToast() {
+        guard let report = quickDropService.lastReport, report.errors.isEmpty else { return }
+        let total = report.importedMediaCount + report.importedGPXCount
+        if total > 0 {
             toastManager.show(
-                "Backup auf «\(report.destinationName)»: \(report.copiedCount) neu kopiert",
-                icon: "externaldrive.fill.badge.checkmark",
+                "\(total) \(total == 1 ? "Datei" : "Dateien") per Drag & Drop importiert",
+                icon: "arrow.down.doc.fill",
                 style: .success
             )
-            backupService.lastReport = nil
+        } else {
+            toastManager.show(
+                "Alle abgelegten Dateien waren bereits vorhanden",
+                icon: "checkmark.circle",
+                style: .info
+            )
         }
-        .alert(
-            "Drag & Drop Import mit Hinweisen",
-            isPresented: Binding(
-                get: { quickDropService.lastReport != nil && !(quickDropService.lastReport?.errors.isEmpty ?? true) },
-                set: { if !$0 { quickDropService.lastReport = nil } }
-            ),
-            presenting: quickDropService.lastReport
-        ) { _ in
-            Button("OK", role: .cancel) {
-                quickDropService.lastReport = nil
-            }
-        } message: { report in
-            Text(dropReportMessage(report))
-        }
-        .alert(
-            backupReportTitle(backupService.lastReport),
-            isPresented: Binding(
-                get: {
-                    guard let r = backupService.lastReport else { return false }
-                    return !r.errors.isEmpty || r.wasCancelled
-                },
-                set: { if !$0 { backupService.lastReport = nil } }
-            ),
-            presenting: backupService.lastReport
-        ) { _ in
-            Button("OK", role: .cancel) {
-                backupService.lastReport = nil
-            }
-        } message: { report in
-            Text(backupReportMessage(report))
-        }
+        quickDropService.lastReport = nil
+    }
+
+    private func handleBackupToast() {
+        guard let report = backupService.lastReport, report.errors.isEmpty, !report.wasCancelled else { return }
+        toastManager.show(
+            "Backup auf «\(report.destinationName)»: \(report.copiedCount) neu kopiert",
+            icon: "externaldrive.fill.badge.checkmark",
+            style: .success
+        )
+        backupService.lastReport = nil
     }
 
     @ViewBuilder
