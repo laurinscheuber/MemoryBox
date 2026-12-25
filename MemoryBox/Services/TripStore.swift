@@ -40,6 +40,8 @@ final class TripStore {
     private(set) var unsyncedApplePhotosTotalCount: Int = 0
     private(set) var filterInvalidationToken: Int = 0
 
+    @ObservationIgnored weak var undoManager: UndoManager?
+
     private var cachedCustomCoverCandidate: String?
     private var cachedCustomCoverValidURL: URL?
     private var importedKeySet: Set<String> = []
@@ -462,10 +464,23 @@ final class TripStore {
     // MARK: - Trip Profile / Cover Picture
 
     func setTripCoverItem(_ item: LibraryMediaItem) {
-        tripData.coverCustomImagePath = nil
-        tripData.coverImageRelativePath = item.relativePath
+        let oldRelative = tripData.coverImageRelativePath
+        let oldCustom = tripData.coverCustomImagePath
+        guard oldRelative != item.relativePath || oldCustom != nil else { return }
+        applyTripCover(relativePath: item.relativePath, customPath: nil, undoActionName: "Titelbild ändern")
+    }
+
+    private func applyTripCover(relativePath: String?, customPath: String?, undoActionName: String) {
+        let prevRelative = tripData.coverImageRelativePath
+        let prevCustom = tripData.coverCustomImagePath
+        tripData.coverImageRelativePath = relativePath
+        tripData.coverCustomImagePath = customPath
         flushSaveImmediately()
         syncActiveTripCoverCache()
+
+        registerUndo(actionName: undoActionName) { store in
+            store.applyTripCover(relativePath: prevRelative, customPath: prevCustom, undoActionName: undoActionName)
+        }
     }
 
     func chooseTripCoverFromDisk() {
@@ -502,10 +517,8 @@ final class TripStore {
     }
 
     func resetTripCoverToAutomatic() {
-        tripData.coverImageRelativePath = nil
-        tripData.coverCustomImagePath = nil
-        flushSaveImmediately()
-        syncActiveTripCoverCache()
+        guard tripData.coverImageRelativePath != nil || tripData.coverCustomImagePath != nil else { return }
+        applyTripCover(relativePath: nil, customPath: nil, undoActionName: "Titelbild zurücksetzen")
     }
 
     func syncActiveTripCoverCache() {
@@ -789,7 +802,16 @@ final class TripStore {
         meta.location = location
         meta.latitude = latitude
         meta.longitude = longitude
-        storeDayMetadata(meta, for: dayKey)
+        applyDayMetadataUndoable(meta, for: dayKey, actionName: "Tagesort ändern")
+    }
+
+    func applyDayMetadataUndoable(_ newMeta: DayMetadata, for dayKey: String, actionName: String = "Tagesinfo ändern") {
+        let previous = tripData.days[dayKey] ?? DayMetadata()
+        guard previous != newMeta else { return }
+        storeDayMetadata(newMeta, for: dayKey)
+        registerUndo(actionName: actionName) { store in
+            store.applyDayMetadataUndoable(previous, for: dayKey, actionName: actionName)
+        }
     }
 
     /// Automatically geocodes any trip days that have a written location name but no saved map coordinates yet.
@@ -865,9 +887,44 @@ final class TripStore {
     func setRating(_ rating: Int, for relativePath: String) {
         let clamped = min(5, max(0, rating))
         var meta = tripData.items[relativePath] ?? MediaItemMetadata()
-        guard meta.rating != clamped else { return }
+        let previous = meta.rating
+        guard previous != clamped else { return }
         meta.rating = clamped
         storeItemMetadata(meta, for: relativePath)
+        registerUndo(actionName: "Bewertung ändern") { store in
+            store.setRating(previous, for: relativePath)
+        }
+    }
+
+    func setRatings(_ rating: Int, for relativePaths: [String]) {
+        let clamped = min(5, max(0, rating))
+        var previousRatings: [(String, Int)] = []
+        for path in relativePaths {
+            var meta = tripData.items[path] ?? MediaItemMetadata()
+            if meta.rating != clamped {
+                previousRatings.append((path, meta.rating))
+                meta.rating = clamped
+                storeItemMetadata(meta, for: path)
+            }
+        }
+        guard !previousRatings.isEmpty else { return }
+        registerUndo(actionName: "Bewertung ändern") { store in
+            store.restoreRatings(previousRatings)
+        }
+    }
+
+    private func restoreRatings(_ entries: [(String, Int)]) {
+        var inverse: [(String, Int)] = []
+        for (path, rating) in entries {
+            var meta = tripData.items[path] ?? MediaItemMetadata()
+            inverse.append((path, meta.rating))
+            meta.rating = rating
+            storeItemMetadata(meta, for: path)
+        }
+        guard !inverse.isEmpty else { return }
+        registerUndo(actionName: "Bewertung ändern") { store in
+            store.restoreRatings(inverse)
+        }
     }
 
     func editState(for relativePath: String) -> PhotoEditState {
@@ -876,8 +933,13 @@ final class TripStore {
 
     func updateEditState(_ state: PhotoEditState, for relativePath: String) {
         var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        let previous = meta.editState ?? PhotoEditState()
+        guard previous != state else { return }
         meta.editState = state.isIdentity ? nil : state
         storeItemMetadata(meta, for: relativePath)
+        registerUndo(actionName: "Bearbeitung ändern") { store in
+            store.updateEditState(previous, for: relativePath)
+        }
     }
 
     func isFavorite(relativePath: String) -> Bool {
@@ -885,9 +947,59 @@ final class TripStore {
     }
 
     func toggleFavorite(for relativePath: String) {
+        let current = isFavorite(relativePath: relativePath)
+        setFavorite(!current, for: relativePath)
+    }
+
+    func setFavorite(_ isFavorite: Bool, for relativePath: String) {
         var meta = tripData.items[relativePath] ?? MediaItemMetadata()
-        meta.isFavorite.toggle()
+        let previous = meta.isFavorite
+        guard previous != isFavorite else { return }
+        meta.isFavorite = isFavorite
         storeItemMetadata(meta, for: relativePath)
+        registerUndo(actionName: isFavorite ? "Als Favorit markieren" : "Aus Favoriten entfernen") { store in
+            store.setFavorite(previous, for: relativePath)
+        }
+    }
+
+    func setFavorites(_ isFavorite: Bool, for relativePaths: [String]) {
+        var previousStates: [(String, Bool)] = []
+        for path in relativePaths {
+            var meta = tripData.items[path] ?? MediaItemMetadata()
+            if meta.isFavorite != isFavorite {
+                previousStates.append((path, meta.isFavorite))
+                meta.isFavorite = isFavorite
+                storeItemMetadata(meta, for: path)
+            }
+        }
+        guard !previousStates.isEmpty else { return }
+        registerUndo(actionName: isFavorite ? "Favoriten hinzufügen" : "Favoriten entfernen") { store in
+            store.restoreFavorites(previousStates)
+        }
+    }
+
+    private func restoreFavorites(_ entries: [(String, Bool)]) {
+        var inverse: [(String, Bool)] = []
+        for (path, fav) in entries {
+            var meta = tripData.items[path] ?? MediaItemMetadata()
+            inverse.append((path, meta.isFavorite))
+            meta.isFavorite = fav
+            storeItemMetadata(meta, for: path)
+        }
+        guard !inverse.isEmpty else { return }
+        registerUndo(actionName: "Favoriten ändern") { store in
+            store.restoreFavorites(inverse)
+        }
+    }
+
+    private func registerUndo(actionName: String, perform: @escaping @MainActor (TripStore) -> Void) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                perform(target)
+            }
+        }
+        undoManager.setActionName(actionName)
     }
 
     func updateItemNote(_ note: String, for relativePath: String) {
