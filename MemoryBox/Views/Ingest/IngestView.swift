@@ -765,6 +765,10 @@ struct IngestView: View {
             viewModel.moveSelection(by: isLightboxOpen ? 1 : gridColumnCount, in: visibleGroups)
             return true
         case .space:
+            // When watching a video in Lightbox, let Space play/pause the video instead of closing
+            if isLightboxOpen, lightboxGroup?.primaryItem.mediaKind == .video {
+                return false
+            }
             viewModel.toggleLightbox(in: visibleGroups)
             return true
         case .escape:

@@ -32,6 +32,7 @@ struct IngestLightboxView: View {
     @State private var showHistogramHUD: Bool = false
     @State private var showFocusPeaking: Bool = false
     @State private var applyDLogMLut: Bool = false
+    @State private var videoController = VideoPlaybackController()
 
     private var item: DeviceMediaItem { group.primaryItem }
 
@@ -97,6 +98,21 @@ struct IngestLightboxView: View {
         }
         .onKeyboardCommand(enabled: true) { command in
             switch command {
+            case .space, .returnKey:
+                if item.mediaKind == .video {
+                    videoController.togglePlayPause()
+                    return true
+                }
+                return false
+            case .character("j"):
+                if item.mediaKind == .video { videoController.seek(by: -5); return true }
+                return false
+            case .character("l"):
+                if item.mediaKind == .video { videoController.seek(by: 5); return true }
+                return false
+            case .character("m"):
+                if item.mediaKind == .video { videoController.toggleMute(); return true }
+                return false
             case .character("z"):
                 if item.mediaKind == .photo { isLoupe100Active.toggle(); return true }
                 return false
@@ -242,6 +258,22 @@ struct IngestLightboxView: View {
                 .buttonStyle(.plain)
                 .help("Fokus-Peaking (P)")
             } else {
+                Button {
+                    videoController.togglePlayPause()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
+                        Text(videoController.isPlaying ? "Pause" : "Abspielen")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(theme.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Video starten / pausieren (Leertaste oder Enter)")
+
                 Button {
                     applyDLogMLut.toggle()
                 } label: {
@@ -403,7 +435,7 @@ struct IngestLightboxView: View {
     private var mediaStage: some View {
         if item.mediaKind == .video {
             if let videoURL {
-                VideoPlayerView(url: videoURL, applyDLogMLut: applyDLogMLut)
+                VideoPlayerView(url: videoURL, applyDLogMLut: applyDLogMLut, controller: videoController)
                     .padding(.horizontal, 64)
                     .padding(.vertical, 12)
             } else if let previewError {

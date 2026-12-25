@@ -7,6 +7,7 @@ enum KeyCommand: Equatable {
     case upArrow
     case downArrow
     case space
+    case returnKey
     case escape
     case character(String)
 }
@@ -72,6 +73,7 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
         case 126: return .upArrow
         case 125: return .downArrow
         case 49: return .space
+        case 36, 76: return .returnKey
         case 53: return .escape
         default:
             if let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty {

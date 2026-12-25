@@ -47,7 +47,8 @@ struct LibraryLightboxView: View {
     @State private var isExportingEditedCopy: Bool = false
     @State private var editExportMessage: String?
 
-    // Video Trimmer
+    // Video playback & trimmer
+    @State private var videoController = VideoPlaybackController()
     @State private var showingTrimmer: Bool = false
     @State private var trimStart: Double = 0
     @State private var trimEnd: Double = 0
@@ -240,6 +241,22 @@ struct LibraryLightboxView: View {
 
             if item.mediaKind == .video {
                 Button {
+                    videoController.togglePlayPause()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: videoController.isPlaying ? "pause.fill" : "play.fill")
+                        Text(videoController.isPlaying ? "Pause" : "Abspielen")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(theme.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Video starten / pausieren (Leertaste oder Enter · J/L ±5 Sek. · M Ton)")
+
+                Button {
                     applyDLogMLut.toggle()
                 } label: {
                     HStack(spacing: 5) {
@@ -418,7 +435,7 @@ struct LibraryLightboxView: View {
     private var mediaStage: some View {
         if item.mediaKind == .video {
             VStack(spacing: 0) {
-                VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut)
+                VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut, controller: videoController)
                     .padding(.horizontal, 62)
                     .padding(.top, 16)
                     .padding(.bottom, showingTrimmer ? 8 : 16)
@@ -547,7 +564,7 @@ struct LibraryLightboxView: View {
                 Text("Tastenkürzel")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("I Details · E Quick-Edit · 1–5 Sterne · F Favorit · Z 100%-Zoom · H Histogramm · P Fokus · R Drehen")
+                Text("Leertaste/Enter Video Play · J/L ±5s · M Ton · I Details · E Quick-Edit · 1–5 Sterne · F Favorit · Z 100%-Zoom · H Histogramm · P Fokus · R Drehen · Esc Schliessen")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -792,6 +809,30 @@ struct LibraryLightboxView: View {
 
     private func handleLocalLightboxShortcuts(_ command: KeyCommand) -> Bool {
         switch command {
+        case .space, .returnKey:
+            if item.mediaKind == .video {
+                videoController.togglePlayPause()
+                return true
+            }
+            return false
+        case .character("j"):
+            if item.mediaKind == .video {
+                videoController.seek(by: -5)
+                return true
+            }
+            return false
+        case .character("l"):
+            if item.mediaKind == .video {
+                videoController.seek(by: 5)
+                return true
+            }
+            return false
+        case .character("m"):
+            if item.mediaKind == .video {
+                videoController.toggleMute()
+                return true
+            }
+            return false
         case .character("i"):
             withAnimation(.easeInOut(duration: 0.18)) {
                 if showInspectorPanel && inspectorTab == .info {
