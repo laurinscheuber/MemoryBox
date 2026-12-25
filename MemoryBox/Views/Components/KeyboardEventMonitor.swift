@@ -12,14 +12,38 @@ enum KeyCommand: Equatable {
     case character(String)
 }
 
+enum KeyboardFocusHelper {
+    /// Resigns first-responder focus from any active text field (e.g. search bar or note editor)
+    /// so arrow keys, Spacebar, and single-key shortcuts immediately reach the grid or lightbox.
+    @MainActor
+    static func resignTextFocus() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        if let responder = window.firstResponder,
+           responder is NSTextView || responder is NSTextField
+        {
+            window.makeFirstResponder(nil)
+        }
+    }
+}
+
+@MainActor
+private final class KeyHandlerBox {
+    var onKey: (KeyCommand) -> Bool = { _ in false }
+}
+
 private struct KeyboardEventMonitorModifier: ViewModifier {
     let isEnabled: Bool
     let onKey: (KeyCommand) -> Bool
 
     @State private var monitorToken: Any?
+    @State private var handlerBox = KeyHandlerBox()
 
     func body(content: Content) -> some View {
-        content
+        // Keep the reference box updated on every SwiftUI render so the NSEvent monitor
+        // never executes a stale closure captured from an earlier render pass.
+        handlerBox.onKey = onKey
+
+        return content
             .onAppear {
                 installMonitorIfNeeded()
             }
@@ -37,8 +61,9 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
 
     private func installMonitorIfNeeded() {
         guard isEnabled, monitorToken == nil else { return }
+        let box = handlerBox
         monitorToken = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Do not intercept shortcuts when a sheet or the native Settings window is active
+            // Do not intercept shortcuts when a modal sheet or the native Settings window is active
             if let keyWindow = NSApp.keyWindow {
                 if keyWindow.sheetParent != nil {
                     return event
@@ -50,6 +75,12 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
                 if let responder = keyWindow.firstResponder,
                    responder is NSTextView || responder is NSTextField
                 {
+                    // Pressing Escape while inside a text field (e.g. Search) cleanly exits text editing
+                    // so grid/lightbox keyboard navigation works right away.
+                    if event.keyCode == 53 {
+                        keyWindow.makeFirstResponder(nil)
+                        return nil
+                    }
                     return event
                 }
             }
@@ -64,7 +95,7 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
                 return event
             }
 
-            return onKey(command) ? nil : event
+            return box.onKey(command) ? nil : event
         }
     }
 
