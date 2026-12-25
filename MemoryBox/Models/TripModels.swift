@@ -289,6 +289,7 @@ struct TripData: Codable, Sendable, Equatable {
     var applePhotosAlbumName: String?
     var applePhotosRawMode: ApplePhotosRawMode
     var applePhotosPullConfig: ApplePhotosPullConfig
+    var syncFavoritesWithApplePhotos: Bool
     var backupFolderPath: String?
     var coverImageRelativePath: String?
     var coverCustomImagePath: String?
@@ -306,6 +307,7 @@ struct TripData: Codable, Sendable, Equatable {
         applePhotosAlbumName: String? = nil,
         applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg,
         applePhotosPullConfig: ApplePhotosPullConfig = ApplePhotosPullConfig(),
+        syncFavoritesWithApplePhotos: Bool = true,
         backupFolderPath: String? = nil,
         coverImageRelativePath: String? = nil,
         coverCustomImagePath: String? = nil,
@@ -322,6 +324,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosAlbumName = applePhotosAlbumName
         self.applePhotosRawMode = applePhotosRawMode
         self.applePhotosPullConfig = applePhotosPullConfig
+        self.syncFavoritesWithApplePhotos = syncFavoritesWithApplePhotos
         self.backupFolderPath = backupFolderPath
         self.coverImageRelativePath = coverImageRelativePath
         self.coverCustomImagePath = coverCustomImagePath
@@ -340,6 +343,7 @@ struct TripData: Codable, Sendable, Equatable {
         case applePhotosAlbumName
         case applePhotosRawMode
         case applePhotosPullConfig
+        case syncFavoritesWithApplePhotos
         case backupFolderPath
         case coverImageRelativePath
         case coverCustomImagePath
@@ -359,6 +363,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosAlbumName = try container.decodeIfPresent(String.self, forKey: .applePhotosAlbumName)
         self.applePhotosRawMode = try container.decodeIfPresent(ApplePhotosRawMode.self, forKey: .applePhotosRawMode) ?? .pairRawWithJpeg
         self.applePhotosPullConfig = try container.decodeIfPresent(ApplePhotosPullConfig.self, forKey: .applePhotosPullConfig) ?? ApplePhotosPullConfig()
+        self.syncFavoritesWithApplePhotos = try container.decodeIfPresent(Bool.self, forKey: .syncFavoritesWithApplePhotos) ?? true
         self.backupFolderPath = try container.decodeIfPresent(String.self, forKey: .backupFolderPath)
         self.coverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .coverImageRelativePath)
         self.coverCustomImagePath = try container.decodeIfPresent(String.self, forKey: .coverCustomImagePath)
@@ -425,6 +430,7 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
     var customLatitude: Double?
     var customLongitude: Double?
     var editState: PhotoEditState?
+    var applePhotosAssetID: String?
 
     init(
         isFavorite: Bool = false,
@@ -433,7 +439,8 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         customCaptureDate: Date? = nil,
         customLatitude: Double? = nil,
         customLongitude: Double? = nil,
-        editState: PhotoEditState? = nil
+        editState: PhotoEditState? = nil,
+        applePhotosAssetID: String? = nil
     ) {
         self.isFavorite = isFavorite
         self.rating = min(5, max(0, rating))
@@ -442,6 +449,7 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         self.customLatitude = customLatitude
         self.customLongitude = customLongitude
         self.editState = editState
+        self.applePhotosAssetID = applePhotosAssetID
     }
 
     var hasCustomCoordinates: Bool {
@@ -461,6 +469,7 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
             && customCaptureDate == nil
             && !hasCustomCoordinates
             && !hasActiveEdit
+            && (applePhotosAssetID?.isEmpty ?? true)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -471,6 +480,7 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         case customLatitude
         case customLongitude
         case editState
+        case applePhotosAssetID
     }
 
     init(from decoder: Decoder) throws {
@@ -482,6 +492,7 @@ struct MediaItemMetadata: Codable, Sendable, Equatable {
         self.customLatitude = try container.decodeIfPresent(Double.self, forKey: .customLatitude)
         self.customLongitude = try container.decodeIfPresent(Double.self, forKey: .customLongitude)
         self.editState = try container.decodeIfPresent(PhotoEditState.self, forKey: .editState)
+        self.applePhotosAssetID = try container.decodeIfPresent(String.self, forKey: .applePhotosAssetID)
     }
 }
 

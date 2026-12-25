@@ -41,6 +41,7 @@ final class TripStore {
     private(set) var filterInvalidationToken: Int = 0
 
     @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored var onFavoritesChanged: (@MainActor ([String], Bool) -> Void)?
 
     private var cachedCustomCoverCandidate: String?
     private var cachedCustomCoverValidURL: URL?
@@ -630,6 +631,16 @@ final class TripStore {
         tripData.applePhotosPullConfig
     }
 
+    var syncFavoritesWithApplePhotos: Bool {
+        tripData.syncFavoritesWithApplePhotos
+    }
+
+    func setSyncFavoritesWithApplePhotos(_ enabled: Bool) {
+        guard tripData.syncFavoritesWithApplePhotos != enabled else { return }
+        tripData.syncFavoritesWithApplePhotos = enabled
+        scheduleSave()
+    }
+
     func setApplePhotosAlbumName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard tripData.applePhotosAlbumName != trimmed else { return }
@@ -660,9 +671,18 @@ final class TripStore {
 
     func recordApplePhotosSynced(relativePaths: [String], uploadedAssetIDs: [String] = []) {
         var changed = false
+        let primaryLinkedID = uploadedAssetIDs.first
         for path in relativePaths {
             if applePhotosSyncedPathSet.insert(path).inserted {
                 changed = true
+            }
+            if let primaryLinkedID, !primaryLinkedID.isEmpty {
+                var meta = tripData.items[path] ?? MediaItemMetadata()
+                if meta.applePhotosAssetID != primaryLinkedID {
+                    meta.applePhotosAssetID = primaryLinkedID
+                    tripData.items[path] = meta
+                    changed = true
+                }
             }
         }
         for assetID in uploadedAssetIDs {
@@ -681,21 +701,36 @@ final class TripStore {
         relativePath: String,
         importKey: String,
         latitude: Double? = nil,
-        longitude: Double? = nil
+        longitude: Double? = nil,
+        linkedLibraryAssetID: String? = nil,
+        isFavoriteFromPhotos: Bool = false
     ) {
         var changed = false
         if applePhotosPulledAssetIDSet.insert(assetID).inserted { changed = true }
         if applePhotosSyncedPathSet.insert(relativePath).inserted { changed = true }
         if importedKeySet.insert(importKey).inserted { changed = true }
 
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        var metaChanged = false
         if let latitude, let longitude, abs(latitude) > 0.0001 || abs(longitude) > 0.0001 {
-            var meta = tripData.items[relativePath] ?? MediaItemMetadata()
             if meta.customLatitude != latitude || meta.customLongitude != longitude {
                 meta.customLatitude = latitude
                 meta.customLongitude = longitude
-                tripData.items[relativePath] = meta
-                changed = true
+                metaChanged = true
             }
+        }
+        let targetAssetID = linkedLibraryAssetID ?? assetID
+        if !targetAssetID.isEmpty && meta.applePhotosAssetID != targetAssetID {
+            meta.applePhotosAssetID = targetAssetID
+            metaChanged = true
+        }
+        if isFavoriteFromPhotos && syncFavoritesWithApplePhotos && !meta.isFavorite {
+            meta.isFavorite = true
+            metaChanged = true
+        }
+        if metaChanged {
+            tripData.items[relativePath] = meta
+            changed = true
         }
 
         guard changed else { return }
@@ -703,6 +738,22 @@ final class TripStore {
         tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
         tripData.importedKeys = importedKeySet.sorted()
         flushSaveImmediately()
+    }
+
+    func setApplePhotosAssetID(_ assetID: String, for relativePath: String) {
+        guard !assetID.isEmpty else { return }
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        guard meta.applePhotosAssetID != assetID else { return }
+        meta.applePhotosAssetID = assetID
+        storeItemMetadata(meta, for: relativePath)
+    }
+
+    /// Marks an item as favorite imported from Apple Photos without echoing back to Apple Photos.
+    func applyImportedFavoriteFromApplePhotos(for relativePath: String) {
+        var meta = tripData.items[relativePath] ?? MediaItemMetadata()
+        guard !meta.isFavorite else { return }
+        meta.isFavorite = true
+        storeItemMetadata(meta, for: relativePath)
     }
 
     func unsyncedApplePhotosItems(from items: [LibraryMediaItem]) -> [LibraryMediaItem] {
@@ -957,6 +1008,7 @@ final class TripStore {
         guard previous != isFavorite else { return }
         meta.isFavorite = isFavorite
         storeItemMetadata(meta, for: relativePath)
+        onFavoritesChanged?([relativePath], isFavorite)
         registerUndo(actionName: isFavorite ? "Als Favorit markieren" : "Aus Favoriten entfernen") { store in
             store.setFavorite(previous, for: relativePath)
         }
@@ -964,15 +1016,18 @@ final class TripStore {
 
     func setFavorites(_ isFavorite: Bool, for relativePaths: [String]) {
         var previousStates: [(String, Bool)] = []
+        var changedPaths: [String] = []
         for path in relativePaths {
             var meta = tripData.items[path] ?? MediaItemMetadata()
             if meta.isFavorite != isFavorite {
                 previousStates.append((path, meta.isFavorite))
+                changedPaths.append(path)
                 meta.isFavorite = isFavorite
                 storeItemMetadata(meta, for: path)
             }
         }
         guard !previousStates.isEmpty else { return }
+        onFavoritesChanged?(changedPaths, isFavorite)
         registerUndo(actionName: isFavorite ? "Favoriten hinzufügen" : "Favoriten entfernen") { store in
             store.restoreFavorites(previousStates)
         }
@@ -980,16 +1035,51 @@ final class TripStore {
 
     private func restoreFavorites(_ entries: [(String, Bool)]) {
         var inverse: [(String, Bool)] = []
+        var turnedOn: [String] = []
+        var turnedOff: [String] = []
         for (path, fav) in entries {
             var meta = tripData.items[path] ?? MediaItemMetadata()
             inverse.append((path, meta.isFavorite))
             meta.isFavorite = fav
             storeItemMetadata(meta, for: path)
+            if fav { turnedOn.append(path) } else { turnedOff.append(path) }
         }
         guard !inverse.isEmpty else { return }
+        if !turnedOn.isEmpty { onFavoritesChanged?(turnedOn, true) }
+        if !turnedOff.isEmpty { onFavoritesChanged?(turnedOff, false) }
         registerUndo(actionName: "Favoriten ändern") { store in
             store.restoreFavorites(inverse)
         }
+    }
+
+    /// Safely moves the given local trip items to macOS Trash and cleans up their metadata entries.
+    func trashItems(_ items: [LibraryMediaItem]) -> (trashedCount: Int, errors: [String]) {
+        let fm = FileManager.default
+        var trashedPaths = Set<String>()
+        var errors: [String] = []
+
+        for item in items {
+            do {
+                var resultingURL: NSURL?
+                try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
+                trashedPaths.insert(item.relativePath)
+            } catch {
+                errors.append("\(item.filename): \(error.localizedDescription)")
+            }
+        }
+
+        if !trashedPaths.isEmpty {
+            for path in trashedPaths {
+                tripData.items.removeValue(forKey: path)
+                applePhotosSyncedPathSet.remove(path)
+            }
+            tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+            libraryItems.removeAll { trashedPaths.contains($0.relativePath) }
+            flushSaveImmediately()
+            syncActiveTripCoverCache()
+        }
+
+        return (trashedPaths.count, errors)
     }
 
     private func registerUndo(actionName: String, perform: @escaping @MainActor (TripStore) -> Void) {

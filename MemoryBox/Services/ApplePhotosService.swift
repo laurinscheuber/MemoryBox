@@ -18,6 +18,23 @@ struct ApplePhotosUploadItem: Sendable, Hashable {
     let mediaKind: MediaKind
     let isRaw: Bool
     let captureDate: Date?
+    let isFavorite: Bool
+
+    init(
+        url: URL,
+        relativePath: String,
+        mediaKind: MediaKind,
+        isRaw: Bool,
+        captureDate: Date?,
+        isFavorite: Bool = false
+    ) {
+        self.url = url
+        self.relativePath = relativePath
+        self.mediaKind = mediaKind
+        self.isRaw = isRaw
+        self.captureDate = captureDate
+        self.isFavorite = isFavorite
+    }
 }
 
 struct ApplePhotosSyncProgress: Sendable, Equatable {
@@ -61,12 +78,21 @@ struct ApplePhotosPullOutcome: Identifiable, Sendable {
     let errors: [String]
 }
 
+struct ApplePhotosFavoritesSyncOutcome: Identifiable, Sendable {
+    let id = UUID()
+    let importedFromPhotos: Int
+    let exportedToPhotos: Int
+    let matchedCount: Int
+    let errorMessage: String?
+}
+
 private struct PreparedPhotoAsset: Sendable {
     let displayFilename: String
     let mediaKind: MediaKind
     let primaryURL: URL
     let alternateRawURL: URL?
     let captureDate: Date?
+    let isFavorite: Bool
     let coveredRelativePaths: [String]
 }
 
@@ -80,10 +106,12 @@ final class ApplePhotosService: NSObject {
     private(set) var pendingPullCount: Int = 0
     private(set) var isUploading: Bool = false
     private(set) var isPulling: Bool = false
+    private(set) var isSyncingFavorites: Bool = false
     private(set) var uploadProgress: ApplePhotosSyncProgress?
     var lastUploadReport: ApplePhotosUploadOutcome?
     var lastPullReport: ApplePhotosPullOutcome?
     var onSilentPullCompleted: (@MainActor (ApplePhotosPullOutcome) -> Void)?
+    var onFavoritesSyncCompleted: (@MainActor (ApplePhotosFavoritesSyncOutcome) -> Void)?
 
     var isBusy: Bool {
         isUploading || isPulling
@@ -248,7 +276,8 @@ final class ApplePhotosService: NSObject {
                 relativePath: $0.relativePath,
                 mediaKind: $0.mediaKind,
                 isRaw: $0.isRaw,
-                captureDate: $0.captureDate
+                captureDate: $0.captureDate,
+                isFavorite: tripStore.isFavorite(relativePath: $0.relativePath)
             )
         }
 
@@ -512,12 +541,15 @@ final class ApplePhotosService: NSObject {
                         fileSize: existingMatch.fileSize,
                         captureDate: captureDate
                     )
+                    let isFavFromPhotos = bestAsset.isFavorite || asset.isFavorite
                     tripStore.recordApplePhotosPulled(
                         assetID: asset.localIdentifier,
                         relativePath: existingMatch.relativePath,
                         importKey: importKey,
                         latitude: lat,
-                        longitude: lon
+                        longitude: lon,
+                        linkedLibraryAssetID: bestAsset.canPerform(.properties) ? bestAsset.localIdentifier : nil,
+                        isFavoriteFromPhotos: isFavFromPhotos
                     )
                     alreadyOnDiskMatched += 1
                     continue
@@ -540,12 +572,15 @@ final class ApplePhotosService: NSObject {
                     let coord = bestAsset.location?.coordinate ?? asset.location?.coordinate
                     let lat: Double? = (coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil
                     let lon: Double? = (lat != nil) ? coord?.longitude : nil
+                    let isFavFromPhotos = bestAsset.isFavorite || asset.isFavorite
                     tripStore.recordApplePhotosPulled(
                         assetID: asset.localIdentifier,
                         relativePath: result.relativePath,
                         importKey: result.importKey,
                         latitude: lat,
-                        longitude: lon
+                        longitude: lon,
+                        linkedLibraryAssetID: bestAsset.canPerform(.properties) ? bestAsset.localIdentifier : nil,
+                        isFavoriteFromPhotos: isFavFromPhotos
                     )
                     self.failedPullAssetIDsThisSession.remove(asset.localIdentifier)
                     downloaded += 1
@@ -722,6 +757,247 @@ final class ApplePhotosService: NSObject {
     func openPrivacySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Two-Way Favorites Sync (PHAsset.isFavorite)
+
+    /// Live push: updates `PHAsset.isFavorite` in the user's personal Apple Photos library
+    /// whenever the user toggles favorites in MemoryBox.
+    func syncFavoriteChangeToApplePhotos(
+        relativePaths: [String],
+        isFavorite: Bool,
+        tripStore: TripStore
+    ) {
+        guard isAuthorized, tripStore.syncFavoritesWithApplePhotos, !relativePaths.isEmpty else { return }
+
+        let itemsByPath = Dictionary(uniqueKeysWithValues: tripStore.libraryItems.map { ($0.relativePath, $0) })
+        let targets: [(item: LibraryMediaItem, storedAssetID: String?)] = relativePaths.compactMap { path in
+            guard let item = itemsByPath[path] else { return nil }
+            return (item, tripStore.itemMetadata(for: path).applePhotosAssetID)
+        }
+        guard !targets.isEmpty else { return }
+
+        Task { [weak self] in
+            guard let self else { return }
+            var assetsToUpdate: [PHAsset] = []
+            var newlyLinked: [(path: String, assetID: String)] = []
+
+            for target in targets {
+                if let asset = self.resolveModifiableLibraryAsset(for: target.item, storedAssetID: target.storedAssetID) {
+                    if asset.isFavorite != isFavorite {
+                        assetsToUpdate.append(asset)
+                    }
+                    if target.storedAssetID != asset.localIdentifier {
+                        newlyLinked.append((target.item.relativePath, asset.localIdentifier))
+                    }
+                }
+            }
+
+            for link in newlyLinked {
+                tripStore.setApplePhotosAssetID(link.assetID, for: link.path)
+            }
+
+            guard !assetsToUpdate.isEmpty else { return }
+            let snapshot = assetsToUpdate
+            try? await PHPhotoLibrary.shared().performChanges {
+                for asset in snapshot {
+                    let req = PHAssetChangeRequest(for: asset)
+                    req.isFavorite = isFavorite
+                }
+            }
+        }
+    }
+
+    /// Full 1-click two-way favorites sync across the entire active trip and the user's Apple Photos library.
+    func syncAllFavoritesTwoWay(tripStore: TripStore) {
+        guard !isSyncingFavorites else { return }
+        let libraryItems = tripStore.libraryItems
+        guard !libraryItems.isEmpty else {
+            onFavoritesSyncCompleted?(
+                ApplePhotosFavoritesSyncOutcome(
+                    importedFromPhotos: 0,
+                    exportedToPhotos: 0,
+                    matchedCount: 0,
+                    errorMessage: nil
+                )
+            )
+            return
+        }
+
+        isSyncingFavorites = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingFavorites = false }
+
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.onFavoritesSyncCompleted?(
+                    ApplePhotosFavoritesSyncOutcome(
+                        importedFromPhotos: 0,
+                        exportedToPhotos: 0,
+                        matchedCount: 0,
+                        errorMessage: "Kein Zugriff auf Apple Fotos."
+                    )
+                )
+                return
+            }
+
+            // Build one fast date-bounded fetch of all modifiable assets in the user's personal Apple Photos library
+            let dates = libraryItems.map(\.captureDate)
+            let minDate = (dates.min() ?? Date()).addingTimeInterval(-86_400)
+            let maxDate = (dates.max() ?? Date()).addingTimeInterval(86_400)
+
+            let options = PHFetchOptions()
+            options.predicate = NSPredicate(
+                format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate <= %@",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue,
+                minDate as NSDate,
+                maxDate as NSDate
+            )
+            let fetchResult = PHAsset.fetchAssets(with: options)
+
+            var assetsByID: [String: PHAsset] = [:]
+            var assetsByDay: [String: [PHAsset]] = [:]
+            fetchResult.enumerateObjects { asset, _, _ in
+                guard asset.canPerform(.properties) else { return }
+                assetsByID[asset.localIdentifier] = asset
+                if let created = asset.creationDate {
+                    let dayKey = DateFormatters.dayKey(from: created)
+                    assetsByDay[dayKey, default: []].append(asset)
+                }
+            }
+
+            // Also directly fetch any stored IDs outside the current date window (e.g. after date corrections)
+            let storedIDs = libraryItems.compactMap { tripStore.itemMetadata(for: $0.relativePath).applePhotosAssetID }
+                .filter { !$0.isEmpty && assetsByID[$0] == nil }
+            if !storedIDs.isEmpty {
+                let byID = PHAsset.fetchAssets(withLocalIdentifiers: storedIDs, options: nil)
+                byID.enumerateObjects { asset, _, _ in
+                    if asset.canPerform(.properties) {
+                        assetsByID[asset.localIdentifier] = asset
+                    }
+                }
+            }
+
+            var importedFromPhotos = 0
+            var assetsToFavoriteInPhotos: [PHAsset] = []
+            var matchedCount = 0
+
+            for item in libraryItems {
+                let meta = tripStore.itemMetadata(for: item.relativePath)
+                let matchedAsset: PHAsset? = {
+                    if let savedID = meta.applePhotosAssetID, let direct = assetsByID[savedID] {
+                        return direct
+                    }
+                    let targetMediaType: PHAssetMediaType = item.mediaKind == .video ? .video : .image
+                    let candidates = (assetsByDay[item.dayKey] ?? []).filter { candidate in
+                        guard candidate.mediaType == targetMediaType,
+                              let dt = candidate.creationDate
+                        else { return false }
+                        return abs(dt.timeIntervalSince(item.captureDate)) <= 3.0
+                    }
+                    guard !candidates.isEmpty else { return nil }
+                    if candidates.count == 1 { return candidates[0] }
+                    let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+                    if let stemMatch = candidates.first(where: { cand in
+                        PHAssetResource.assetResources(for: cand).contains {
+                            ($0.originalFilename as NSString).deletingPathExtension.lowercased() == stem
+                        }
+                    }) {
+                        return stemMatch
+                    }
+                    return candidates.min { a, b in
+                        let da = abs((a.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+                        let db = abs((b.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+                        return da < db
+                    }
+                }()
+
+                guard let matchedAsset else { continue }
+                matchedCount += 1
+
+                if meta.applePhotosAssetID != matchedAsset.localIdentifier {
+                    tripStore.setApplePhotosAssetID(matchedAsset.localIdentifier, for: item.relativePath)
+                }
+
+                if matchedAsset.isFavorite && !meta.isFavorite {
+                    tripStore.applyImportedFavoriteFromApplePhotos(for: item.relativePath)
+                    importedFromPhotos += 1
+                } else if meta.isFavorite && !matchedAsset.isFavorite {
+                    assetsToFavoriteInPhotos.append(matchedAsset)
+                }
+            }
+
+            var exportError: String?
+            var exportedCount = 0
+            if !assetsToFavoriteInPhotos.isEmpty {
+                let batch = assetsToFavoriteInPhotos
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        for asset in batch {
+                            let req = PHAssetChangeRequest(for: asset)
+                            req.isFavorite = true
+                        }
+                    }
+                    exportedCount = batch.count
+                } catch {
+                    exportError = error.localizedDescription
+                }
+            }
+
+            self.onFavoritesSyncCompleted?(
+                ApplePhotosFavoritesSyncOutcome(
+                    importedFromPhotos: importedFromPhotos,
+                    exportedToPhotos: exportedCount,
+                    matchedCount: matchedCount,
+                    errorMessage: exportError
+                )
+            )
+        }
+    }
+
+    private func resolveModifiableLibraryAsset(for item: LibraryMediaItem, storedAssetID: String?) -> PHAsset? {
+        if let storedAssetID, !storedAssetID.isEmpty,
+           let direct = PHAsset.fetchAssets(withLocalIdentifiers: [storedAssetID], options: nil).firstObject,
+           direct.canPerform(.properties)
+        {
+            return direct
+        }
+
+        let targetMediaType: PHAssetMediaType = item.mediaKind == .video ? .video : .image
+        let start = item.captureDate.addingTimeInterval(-3.0)
+        let end = item.captureDate.addingTimeInterval(3.0)
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
+            targetMediaType.rawValue,
+            start as NSDate,
+            end as NSDate
+        )
+        let matches = PHAsset.fetchAssets(with: options)
+        var candidates: [PHAsset] = []
+        matches.enumerateObjects { asset, _, _ in
+            if asset.canPerform(.properties) {
+                candidates.append(asset)
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+
+        let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+        if let stemMatch = candidates.first(where: { cand in
+            PHAssetResource.assetResources(for: cand).contains {
+                ($0.originalFilename as NSString).deletingPathExtension.lowercased() == stem
+            }
+        }) {
+            return stemMatch
+        }
+        return candidates.min { a, b in
+            let da = abs((a.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+            let db = abs((b.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+            return da < db
         }
     }
 
@@ -1258,6 +1534,9 @@ final class ApplePhotosService: NSObject {
             if let captureDate = asset.captureDate {
                 creationRequest.creationDate = captureDate
             }
+            if asset.isFavorite {
+                creationRequest.isFavorite = true
+            }
 
             let primaryOptions = PHAssetResourceCreationOptions()
             primaryOptions.originalFilename = asset.primaryURL.lastPathComponent
@@ -1314,6 +1593,7 @@ final class ApplePhotosService: NSObject {
                         primaryURL: item.url,
                         alternateRawURL: nil,
                         captureDate: item.captureDate,
+                        isFavorite: item.isFavorite,
                         coveredRelativePaths: [item.relativePath]
                     )
                 )
@@ -1328,6 +1608,7 @@ final class ApplePhotosService: NSObject {
                     primaryURL: item.url,
                     alternateRawURL: nil,
                     captureDate: item.captureDate,
+                    isFavorite: item.isFavorite,
                     coveredRelativePaths: [item.relativePath]
                 )
             }
@@ -1369,6 +1650,7 @@ final class ApplePhotosService: NSObject {
                             primaryURL: primary.url,
                             alternateRawURL: raw.url,
                             captureDate: primary.captureDate ?? raw.captureDate,
+                            isFavorite: primary.isFavorite || raw.isFavorite,
                             coveredRelativePaths: [primary.relativePath, raw.relativePath]
                         )
                     )
@@ -1380,6 +1662,7 @@ final class ApplePhotosService: NSObject {
                             primaryURL: primary.url,
                             alternateRawURL: nil,
                             captureDate: primary.captureDate,
+                            isFavorite: primary.isFavorite,
                             coveredRelativePaths: [primary.relativePath]
                         )
                     )
@@ -1391,6 +1674,7 @@ final class ApplePhotosService: NSObject {
                             primaryURL: raw.url,
                             alternateRawURL: nil,
                             captureDate: raw.captureDate,
+                            isFavorite: raw.isFavorite,
                             coveredRelativePaths: [raw.relativePath]
                         )
                     )
@@ -1405,6 +1689,7 @@ final class ApplePhotosService: NSObject {
                         primaryURL: video.url,
                         alternateRawURL: nil,
                         captureDate: video.captureDate,
+                        isFavorite: video.isFavorite,
                         coveredRelativePaths: [video.relativePath]
                     )
                 )

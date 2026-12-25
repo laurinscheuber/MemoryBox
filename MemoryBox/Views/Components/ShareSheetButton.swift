@@ -97,11 +97,16 @@ struct ApplePhotosSettingsPopover: View {
 
                 // SECTION 2: MemoryBox -> Apple Photos (Upload)
                 uploadToPhotosSection
+
+                Divider()
+
+                // SECTION 3: Two-Way Favorites Sync (♥)
+                favoritesSyncSection
             }
             .padding(14)
         }
         .frame(width: 380)
-        .frame(maxHeight: 560)
+        .frame(maxHeight: 610)
         .onAppear {
             applePhotos.refreshAuthorizationStatus()
             applePhotos.refreshPendingPullCount(tripStore: tripStore)
@@ -326,6 +331,41 @@ struct ApplePhotosSettingsPopover: View {
         }
     }
 
+    // MARK: - Section 3: Two-Way Favorites Sync (♥)
+
+    private var favoritesSyncSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Favoriten (♥) abgleichen", systemImage: "heart.fill")
+                .font(.subheadline.weight(.semibold))
+
+            Toggle("Favoriten automatisch mit Apple Fotos synchronisieren", isOn: favoritesSyncBinding)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+
+            Button {
+                applePhotos.syncAllFavoritesTwoWay(tripStore: tripStore)
+            } label: {
+                if applePhotos.isSyncingFavorites {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Gleiche Favoriten ab…")
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Label("Favoriten jetzt bidirektional abgleichen", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!applePhotos.isAuthorized || tripStore.libraryItems.isEmpty || applePhotos.isSyncingFavorites)
+
+            Text("Synchronisiert das Herz-Symbol in beide Richtungen mit deiner persönlichen Apple-Fotos-Mediathek (iPhone & Mac).")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: - Bindings
 
     private var pullModeBinding: Binding<ApplePhotosPullSourceMode> {
@@ -421,6 +461,13 @@ struct ApplePhotosSettingsPopover: View {
         Binding(
             get: { tripStore.applePhotosRawMode },
             set: { tripStore.setApplePhotosRawMode($0) }
+        )
+    }
+
+    private var favoritesSyncBinding: Binding<Bool> {
+        Binding(
+            get: { tripStore.syncFavoritesWithApplePhotos },
+            set: { tripStore.setSyncFavoritesWithApplePhotos($0) }
         )
     }
 }
