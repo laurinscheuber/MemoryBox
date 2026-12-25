@@ -10,12 +10,14 @@ struct LibraryGridItemView: View {
     let isTripCover: Bool
     let isSelectionMode: Bool
     let isSelected: Bool
+    var isFocused: Bool = false
     var selectedCount: Int = 0
     let onToggleFavorite: () -> Void
     var onSetRating: ((Int) -> Void)? = nil
+    let onSingleClick: (Bool, Bool) -> Void
     let onToggleSelection: (Bool) -> Void
     let onCorrectDate: (() -> Void)?
-    let onSelect: () -> Void
+    let onOpen: () -> Void
     let onSetAsTripCover: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
@@ -41,15 +43,20 @@ struct LibraryGridItemView: View {
         }
         .onTapGesture {
             let flags = NSEvent.modifierFlags
-            let isShift = flags.contains(.shift)
-            let isCmd = flags.contains(.command)
-            if isSelectionMode || isCmd || isShift {
-                onToggleSelection(isShift)
-            } else {
-                onSelect()
-            }
+            onSingleClick(flags.contains(.command), flags.contains(.shift))
         }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                onOpen()
+            }
+        )
         .contextMenu {
+            Button {
+                onOpen()
+            } label: {
+                Label("Grossvorschau öffnen (Leertaste)", systemImage: "eye")
+            }
+            Divider()
             if let onCorrectDate {
                 Button {
                     onCorrectDate()
@@ -148,8 +155,8 @@ struct LibraryGridItemView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .strokeBorder(
-                    isSelected ? theme.accent : (isHovered ? theme.accent.opacity(0.75) : Color.black.opacity(0.14)),
-                    lineWidth: isSelected ? 2.6 : (isHovered ? 1.8 : 1)
+                    (isSelected || isFocused) ? theme.accent : (isHovered ? theme.accent.opacity(0.75) : Color.black.opacity(0.14)),
+                    lineWidth: (isSelected || isFocused) ? 2.8 : (isHovered ? 1.8 : 1)
                 )
         )
     }
@@ -200,10 +207,10 @@ struct LibraryGridItemView: View {
         .overlay(
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(
-                    isSelected
+                    (isSelected || isFocused)
                         ? theme.accent
                         : (isHovered ? theme.accent.opacity(0.85) : theme.border.opacity(0.65)),
-                    lineWidth: isSelected ? 2.8 : (isHovered ? 1.8 : 1)
+                    lineWidth: (isSelected || isFocused) ? 3.0 : (isHovered ? 1.8 : 1)
                 )
         )
     }

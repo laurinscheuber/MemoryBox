@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct DaySectionView: View {
@@ -5,17 +6,25 @@ struct DaySectionView: View {
     let dayIndexNumber: Int
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
+    let isCollapsed: Bool
     let isSelectionMode: Bool
     let selectedIDs: Set<String>
+    let focusedItemID: String?
+    let onToggleCollapse: () -> Void
+    let onSingleClickItem: (LibraryMediaItem, Bool, Bool) -> Void
     let onToggleSelection: (LibraryMediaItem, Bool) -> Void
     let onToggleSelectDay: ([LibraryMediaItem]) -> Void
     let onCorrectDayDates: (DayGroup) -> Void
     let onCorrectItemDate: (LibraryMediaItem) -> Void
-    let onSelectItem: (LibraryMediaItem) -> Void
+    let onOpenItem: (LibraryMediaItem) -> Void
     let onSetAsTripCover: (LibraryMediaItem) -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
 
+    @State private var isEditingHeader: Bool = false
+    @State private var draftLocation: String = ""
+    @State private var draftTitle: String = ""
+    @State private var draftNote: String = ""
     @State private var isLookingUpGPS: Bool = false
     @State private var showingPlaceSearchPopover: Bool = false
     @State private var placeSearchText: String = ""
@@ -27,6 +36,10 @@ struct DaySectionView: View {
         GridItem(.adaptive(minimum: 192, maximum: 255), spacing: 14)
     ]
 
+    private var currentMeta: DayMetadata {
+        tripStore.dayMetadata(for: dayGroup.dayKey)
+    }
+
     private var firstGPSCoordinate: (lat: Double, lon: Double)? {
         for item in dayGroup.items {
             if let lat = item.exif.latitude, let lon = item.exif.longitude {
@@ -37,93 +50,114 @@ struct DaySectionView: View {
     }
 
     private var hasMapPin: Bool {
-        tripStore.dayMetadata(for: dayGroup.dayKey).hasCoordinates || firstGPSCoordinate != nil
+        currentMeta.hasCoordinates || firstGPSCoordinate != nil
     }
 
-    private var locationBinding: Binding<String> {
-        Binding(
-            get: { tripStore.dayMetadata(for: dayGroup.dayKey).location },
-            set: { tripStore.updateDayLocation($0, for: dayGroup.dayKey) }
-        )
-    }
-
-    private var titleBinding: Binding<String> {
-        Binding(
-            get: { tripStore.dayMetadata(for: dayGroup.dayKey).title },
-            set: { tripStore.updateDayTitle($0, for: dayGroup.dayKey) }
-        )
-    }
-
-    private var noteBinding: Binding<String> {
-        Binding(
-            get: { tripStore.dayMetadata(for: dayGroup.dayKey).note },
-            set: { tripStore.updateDayNote($0, for: dayGroup.dayKey) }
-        )
+    private var hasVisibleTextMeta: Bool {
+        !currentMeta.location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !currentMeta.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !currentMeta.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
         let coverPath = tripStore.effectiveCoverStandardizedPath
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: isCollapsed ? 0 : 14) {
             dayHeaderCard
 
-            LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : 14) {
-                ForEach(dayGroup.items) { item in
-                    let itemMeta = tripStore.itemMetadata(for: item.relativePath)
-                    LibraryGridItemView(
-                        item: item,
-                        isFavorite: itemMeta.isFavorite,
-                        rating: itemMeta.rating,
-                        hasNote: !itemMeta.note.isEmpty,
-                        hasQuickEdit: itemMeta.hasActiveEdit,
-                        isTripCover: coverPath != nil && coverPath == item.url.path,
-                        isSelectionMode: isSelectionMode,
-                        isSelected: selectedIDs.contains(item.id),
-                        selectedCount: selectedIDs.count,
-                        onToggleFavorite: {
-                            tripStore.toggleFavorite(for: item.relativePath)
-                        },
-                        onSetRating: { newRating in
-                            tripStore.setRating(newRating, for: item.relativePath)
-                        },
-                        onToggleSelection: { extendRange in
-                            onToggleSelection(item, extendRange)
-                        },
-                        onCorrectDate: {
-                            onCorrectItemDate(item)
-                        },
-                        onSelect: {
-                            onSelectItem(item)
-                        },
-                        onSetAsTripCover: {
-                            onSetAsTripCover(item)
-                        }
-                    )
+            if !isCollapsed {
+                LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : 14) {
+                    ForEach(dayGroup.items) { item in
+                        let itemMeta = tripStore.itemMetadata(for: item.relativePath)
+                        LibraryGridItemView(
+                            item: item,
+                            isFavorite: itemMeta.isFavorite,
+                            rating: itemMeta.rating,
+                            hasNote: !itemMeta.note.isEmpty,
+                            hasQuickEdit: itemMeta.hasActiveEdit,
+                            isTripCover: coverPath != nil && coverPath == item.url.path,
+                            isSelectionMode: isSelectionMode,
+                            isSelected: selectedIDs.contains(item.id),
+                            isFocused: focusedItemID == item.id,
+                            selectedCount: selectedIDs.count,
+                            onToggleFavorite: {
+                                tripStore.toggleFavorite(for: item.relativePath)
+                            },
+                            onSetRating: { newRating in
+                                tripStore.setRating(newRating, for: item.relativePath)
+                            },
+                            onSingleClick: { isCmd, isShift in
+                                onSingleClickItem(item, isCmd, isShift)
+                            },
+                            onToggleSelection: { extendRange in
+                                onToggleSelection(item, extendRange)
+                            },
+                            onCorrectDate: {
+                                onCorrectItemDate(item)
+                            },
+                            onOpen: {
+                                onOpenItem(item)
+                            },
+                            onSetAsTripCover: {
+                                onSetAsTripCover(item)
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 
-    private var dayHeaderCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 10) {
-                // Distinctive MemoryBox day marker pill
-                HStack(spacing: 6) {
-                    Text(theme.style == .analog ? String(format: "ROLL #%02d", dayIndexNumber) : "Tag \(dayIndexNumber)")
-                        .font(theme.metaFont(size: 11))
-                        .foregroundStyle(theme.onAccent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(theme.accent, in: Capsule())
+    // MARK: - Progressive Disclosure Day Header Card
 
-                    Text(dayGroup.formattedDate)
-                        .font(theme.dayTitleFont(size: theme.style == .editorial ? 22 : 19))
-                        .foregroundStyle(.primary)
+    private var dayHeaderCard: some View {
+        let meta = currentMeta
+        let unsyncedDayItems = tripStore.unsyncedApplePhotosItems(from: dayGroup.items)
+        let allDaySelected = !dayGroup.items.isEmpty && dayGroup.items.allSatisfy { selectedIDs.contains($0.id) }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                // Collapse/Expand chevron + Day pill + Date
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        onToggleCollapse()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14)
+
+                        Text(theme.style == .analog ? String(format: "ROLL #%02d", dayIndexNumber) : "Tag \(dayIndexNumber)")
+                            .font(theme.metaFont(size: 11))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(theme.accent, in: Capsule())
+
+                        Text(dayGroup.formattedDate)
+                            .font(theme.dayTitleFont(size: theme.style == .editorial ? 21 : 18))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isCollapsed ? "Tag ausklappen" : "Tag einklappen")
+
+                // When collapsed, show compact location/title hint inline
+                if isCollapsed, !meta.location.isEmpty || !meta.title.isEmpty {
+                    let hint = [meta.location, meta.title].filter { !$0.isEmpty }.joined(separator: " · ")
+                    Text("· \(hint)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 if isSelectionMode {
-                    let allDaySelected = !dayGroup.items.isEmpty && dayGroup.items.allSatisfy { selectedIDs.contains($0.id) }
                     Button {
                         onToggleSelectDay(dayGroup.items)
                     } label: {
@@ -137,65 +171,246 @@ struct DaySectionView: View {
                     .controlSize(.small)
                 }
 
+                // Progressive disclosure trigger: quiet "+ Ort / Notiz" when empty, or "Fertig" while editing
+                if !isCollapsed {
+                    if isEditingHeader {
+                        Button("Fertig") {
+                            commitHeaderEdits()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else if !hasVisibleTextMeta {
+                        HStack(spacing: 4) {
+                            if let coords = firstGPSCoordinate {
+                                Button {
+                                    lookupLocationFromGPS(lat: coords.lat, lon: coords.lon)
+                                } label: {
+                                    if isLookingUpGPS {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "location.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(theme.accent)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isLookingUpGPS)
+                                .help("Ort automatisch aus Foto-GPS erkennen")
+                            }
+
+                            Button {
+                                beginHeaderEditing()
+                            } label: {
+                                Label("Ort / Notiz", systemImage: "plus")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Ort, Tagestitel oder Tagesnotiz hinzufügen")
+                        }
+                    }
+                }
+
+                // Compact media count pill
                 Text(dayGroup.mediaSummary)
                     .font(theme.metaFont(size: 11))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(theme.inputBackground, in: Capsule())
                     .overlay(Capsule().strokeBorder(theme.border.opacity(0.8), lineWidth: 1))
 
-                let unsyncedDayItems = tripStore.unsyncedApplePhotosItems(from: dayGroup.items)
-                if unsyncedDayItems.isEmpty {
-                    Label("In Fotos", systemImage: "checkmark.icloud.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.green.opacity(0.13), in: Capsule())
-                        .help("Alle Medien dieses Tages wurden bereits in Apple Fotos importiert")
-                } else {
-                    Button {
-                        applePhotos.startLibraryUpload(items: dayGroup.items, tripStore: tripStore)
-                    } label: {
-                        Label("In Fotos (\(unsyncedDayItems.count))", systemImage: "icloud.and.arrow.up")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(applePhotos.isUploading)
-                    .help("Noch nicht synchronisierte Medien dieses Tages in Apple Fotos importieren")
-                }
-
+                // Subtle Share button (needs NSView anchor for macOS NSSharingServicePicker)
                 ShareSheetButton(items: { dayGroup.items.map(\.url) }, disabled: dayGroup.items.isEmpty) {
-                    Label("Teilen", systemImage: "square.and.arrow.up")
+                    Image(systemName: "square.and.arrow.up")
                         .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Medien dieses Tages über macOS teilen (z. B. «Geteilte Alben»)")
+                .help("Medien dieses Tages teilen (z. B. Geteilte Alben)")
 
-                Button {
-                    onCorrectDayDates(dayGroup)
+                // Compact consolidated Day Actions menu (replaces noisy row of buttons on every day)
+                Menu {
+                    Button {
+                        if isEditingHeader {
+                            commitHeaderEdits()
+                        } else {
+                            if isCollapsed { onToggleCollapse() }
+                            beginHeaderEditing()
+                        }
+                    } label: {
+                        Label(isEditingHeader ? "Bearbeitung beenden" : "Ort, Titel & Notiz bearbeiten", systemImage: "pencil")
+                    }
+
+                    Button {
+                        placeSearchText = currentMeta.location
+                        placeSearchResults = []
+                        showingPlaceSearchPopover = true
+                        if !placeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            searchPlacesInPopover()
+                        }
+                    } label: {
+                        Label("Ort auf Reisekarte suchen…", systemImage: "map")
+                    }
+
+                    Divider()
+
+                    Button {
+                        onToggleSelectDay(dayGroup.items)
+                    } label: {
+                        Label(
+                            allDaySelected ? "Alle dieses Tages abwählen" : "Alle dieses Tages auswählen (\(dayGroup.items.count))",
+                            systemImage: allDaySelected ? "checkmark.circle.fill" : "checkmark.circle"
+                        )
+                    }
+
+                    Button {
+                        onCorrectDayDates(dayGroup)
+                    } label: {
+                        Label("Datum & Uhrzeit dieses Tages korrigieren…", systemImage: "clock.arrow.2.circlepath")
+                    }
+
+                    Divider()
+
+                    if unsyncedDayItems.isEmpty {
+                        Label("Alle in Apple Fotos synchronisiert", systemImage: "checkmark.icloud.fill")
+                    } else {
+                        Button {
+                            applePhotos.startLibraryUpload(items: dayGroup.items, tripStore: tripStore)
+                        } label: {
+                            Label("In Apple Fotos hochladen (\(unsyncedDayItems.count))", systemImage: "icloud.and.arrow.up")
+                        }
+                        .disabled(applePhotos.isUploading)
+                    }
+
+                    Divider()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            onToggleCollapse()
+                        }
+                    } label: {
+                        Label(isCollapsed ? "Tag ausklappen" : "Tag einklappen", systemImage: isCollapsed ? "chevron.down" : "chevron.up")
+                    }
                 } label: {
-                    Image(systemName: "clock.arrow.2.circlepath")
-                        .font(.caption.weight(.medium))
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Datum & Uhrzeit aller Medien dieses Tages korrigieren")
+                .menuStyle(.borderedButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .popover(isPresented: $showingPlaceSearchPopover, arrowEdge: .bottom) {
+                    placeSearchPopover
+                }
+                .help("Weitere Tagesaktionen")
             }
 
+            // Expanded Body: either calm read-only typography (click to edit) OR inline editor
+            if !isCollapsed {
+                if isEditingHeader {
+                    inlineHeaderEditor
+                } else if hasVisibleTextMeta {
+                    calmMetadataSummary(meta: meta)
+                }
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, isCollapsed ? 10 : 13)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
+        .overlay(alignment: .leading) {
+            if theme.style == .editorial {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(theme.accent)
+                    .frame(width: 3.5)
+                    .padding(.vertical, isCollapsed ? 8 : 12)
+                    .padding(.leading, 4)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Calm Read-Only Metadata Summary (Click anywhere to edit inline)
+
+    private func calmMetadataSummary(meta: DayMetadata) -> some View {
+        let loc = meta.location.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = meta.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = meta.note.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !loc.isEmpty || !title.isEmpty {
+                    HStack(spacing: 8) {
+                        if !loc.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: hasMapPin ? "mappin.circle.fill" : "mappin.and.ellipse")
+                                    .font(.caption)
+                                    .foregroundStyle(hasMapPin ? theme.accent : .secondary)
+                                Text(loc)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+
+                        if !loc.isEmpty && !title.isEmpty {
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        if !title.isEmpty {
+                            Text(title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(loc.isEmpty ? .primary : .secondary)
+                        }
+                    }
+                }
+
+                if !note.isEmpty {
+                    Text(note)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                beginHeaderEditing()
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+                    .background(theme.inputBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Ort, Titel & Notiz bearbeiten")
+        }
+        .padding(.top, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            beginHeaderEditing()
+        }
+    }
+
+    // MARK: - Inline Header Editor (Expanded on demand)
+
+    private var inlineHeaderEditor: some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: hasMapPin ? "mappin.circle.fill" : "mappin.and.ellipse")
                         .foregroundStyle(hasMapPin ? theme.accent : .secondary)
                         .frame(width: 16)
-                    TextField("Ort (z. B. Kapstadt, Kirstenbosch) — Enter verortet auf Karte", text: locationBinding)
+                    TextField("Ort (z. B. Kapstadt, Kirstenbosch) — Enter verortet auf Karte", text: $draftLocation)
                         .textFieldStyle(.plain)
                         .font(.subheadline.weight(.medium))
                         .onSubmit {
-                            geocodeTypedLocation()
+                            commitHeaderEdits(geocodeLocation: true)
                         }
 
                     if let coords = firstGPSCoordinate {
@@ -217,9 +432,9 @@ struct DaySectionView: View {
                     }
 
                     Button {
-                        placeSearchText = tripStore.dayMetadata(for: dayGroup.dayKey).location
+                        placeSearchText = draftLocation
                         placeSearchResults = []
-                        showingPlaceSearchPopover.toggle()
+                        showingPlaceSearchPopover = true
                         if !placeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             searchPlacesInPopover()
                         }
@@ -232,9 +447,6 @@ struct DaySectionView: View {
                             .background(hasMapPin ? theme.subtleAccentFill : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .popover(isPresented: $showingPlaceSearchPopover, arrowEdge: .bottom) {
-                        placeSearchPopover
-                    }
                     .help(hasMapPin ? "Auf der Karte verortet — Ort suchen oder ändern" : "Ort suchen & auf der Reisekarte pinnen")
                 }
                 .padding(.horizontal, 10)
@@ -249,9 +461,12 @@ struct DaySectionView: View {
                     Image(systemName: "text.quote")
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
-                    TextField("Tagestitel hinzufügen…", text: titleBinding)
+                    TextField("Tagestitel hinzufügen…", text: $draftTitle)
                         .textFieldStyle(.plain)
                         .font(.subheadline)
+                        .onSubmit {
+                            commitHeaderEdits()
+                        }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
@@ -267,7 +482,7 @@ struct DaySectionView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 16)
                     .padding(.top, 2)
-                TextField("Kurze Tagesnotiz…", text: noteBinding, axis: .vertical)
+                TextField("Kurze Tagesnotiz…", text: $draftNote, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.subheadline)
                     .lineLimit(1...5)
@@ -280,22 +495,43 @@ struct DaySectionView: View {
                     .strokeBorder(theme.border.opacity(0.7), lineWidth: 1)
             )
         }
-        .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
-        .overlay(alignment: .leading) {
-            if theme.style == .editorial {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(theme.accent)
-                    .frame(width: 3.5)
-                    .padding(.vertical, 14)
-                    .padding(.leading, 4)
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous)
-                .strokeBorder(theme.border, lineWidth: 1)
-        )
+        .padding(.top, 2)
     }
+
+    private func beginHeaderEditing() {
+        let meta = currentMeta
+        draftLocation = meta.location
+        draftTitle = meta.title
+        draftNote = meta.note
+        withAnimation(.easeInOut(duration: 0.16)) {
+            isEditingHeader = true
+        }
+    }
+
+    private func commitHeaderEdits(geocodeLocation: Bool = false) {
+        var updated = currentMeta
+        let trimmedLocation = draftLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let locationChanged = updated.location != draftLocation
+        updated.location = draftLocation
+        if trimmedLocation.isEmpty {
+            updated.latitude = nil
+            updated.longitude = nil
+        }
+        updated.title = draftTitle
+        updated.note = draftNote
+
+        tripStore.applyDayMetadataUndoable(updated, for: dayGroup.dayKey, actionName: "Tagesinfo bearbeiten")
+
+        withAnimation(.easeInOut(duration: 0.16)) {
+            isEditingHeader = false
+        }
+
+        if (geocodeLocation || locationChanged), !trimmedLocation.isEmpty {
+            geocodeTypedLocation(trimmedLocation)
+        }
+    }
+
+    // MARK: - Place Search Popover
 
     private var placeSearchPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -337,6 +573,7 @@ struct DaySectionView: View {
                                 longitude: result.longitude,
                                 for: dayGroup.dayKey
                             )
+                            draftLocation = result.displayName
                             showingPlaceSearchPopover = false
                         } label: {
                             HStack(spacing: 8) {
@@ -367,7 +604,7 @@ struct DaySectionView: View {
                     .foregroundStyle(.secondary)
             }
 
-            let meta = tripStore.dayMetadata(for: dayGroup.dayKey)
+            let meta = currentMeta
             if meta.hasCoordinates, let lat = meta.latitude, let lon = meta.longitude, !dayGroup.items.isEmpty {
                 Divider().overlay(theme.border)
                 Button {
@@ -409,8 +646,7 @@ struct DaySectionView: View {
         }
     }
 
-    private func geocodeTypedLocation() {
-        let query = tripStore.dayMetadata(for: dayGroup.dayKey).location.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func geocodeTypedLocation(_ query: String) {
         guard !query.isEmpty else { return }
         Task {
             if let match = await LocationLookupService.geocodePlaceName(query) {
@@ -435,6 +671,7 @@ struct DaySectionView: View {
                     longitude: lon,
                     for: dayGroup.dayKey
                 )
+                draftLocation = place
             }
         }
     }
