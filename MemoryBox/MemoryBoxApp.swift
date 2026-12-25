@@ -5,10 +5,23 @@ import SwiftUI
 final class SettingsCoordinator {
     var selectedTab: MemoryBoxSettingsTab = .design
     private(set) var openRequestToken: Int = 0
+    var showingShortcutsOverlay: Bool = false
+    private(set) var requestedDestination: SidebarDestination?
+    private(set) var destinationRequestToken: Int = 0
+    private(set) var searchFocusRequestToken: Int = 0
 
     func open(tab: MemoryBoxSettingsTab) {
         selectedTab = tab
         openRequestToken &+= 1
+    }
+
+    func navigate(to destination: SidebarDestination) {
+        requestedDestination = destination
+        destinationRequestToken &+= 1
+    }
+
+    func requestSearchFocus() {
+        searchFocusRequestToken &+= 1
     }
 }
 
@@ -65,6 +78,11 @@ struct MemoryBoxApp: App {
                 }
                 .keyboardShortcut("k", modifiers: [.command])
 
+                Button("In Reise suchen…") {
+                    settingsCoordinator.requestSearchFocus()
+                }
+                .keyboardShortcut("f", modifiers: [.command])
+
                 Button("Reise exportieren (PDF / Web / Reel)…") {
                     showingExportSheet = true
                 }
@@ -84,6 +102,35 @@ struct MemoryBoxApp: App {
                     applePhotos.refreshPendingPullCount(tripStore: tripStore)
                 }
                 .keyboardShortcut("r", modifiers: [.command])
+            }
+            CommandMenu("Navigation") {
+                Button("Tage & Reisetagebuch") {
+                    settingsCoordinator.navigate(to: .timeline)
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button("Favoriten") {
+                    settingsCoordinator.navigate(to: .favorites)
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
+                Button("Interaktive Reisekarte") {
+                    settingsCoordinator.navigate(to: .map)
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+
+                Divider()
+
+                Button("Favoriten mit Apple Fotos abgleichen") {
+                    applePhotos.syncAllFavoritesTwoWay(tripStore: tripStore)
+                }
+                .disabled(tripStore.targetFolderURL == nil || applePhotos.isSyncingFavorites)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Tastenkürzel-Übersicht") {
+                    settingsCoordinator.showingShortcutsOverlay.toggle()
+                }
+                .keyboardShortcut("/", modifiers: [.command])
             }
         }
 

@@ -83,10 +83,12 @@ struct ContentView: View {
                     CommandPaletteView(
                         tripStore: tripStore,
                         deviceMonitor: deviceMonitor,
+                        applePhotos: applePhotos,
                         themeManager: themeManager,
                         updateService: updateService,
                         selection: $selection,
                         onOpenExport: { showingExportSheet = true },
+                        onOpenShortcuts: { settingsCoordinator.showingShortcutsOverlay = true },
                         onDismiss: { showingCommandPalette = false }
                     )
                     .padding(.top, 56)
@@ -94,6 +96,23 @@ struct ContentView: View {
                 }
                 .transition(.opacity)
                 .zIndex(30)
+            }
+
+            // Keyboard Shortcuts Cheatsheet overlay (? / ⌘/)
+            if settingsCoordinator.showingShortcutsOverlay {
+                ZStack {
+                    Color.black.opacity(0.42)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            settingsCoordinator.showingShortcutsOverlay = false
+                        }
+
+                    ShortcutsCheatSheetView {
+                        settingsCoordinator.showingShortcutsOverlay = false
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(35)
             }
 
             // Calm floating toast notifications (bottom-center)
@@ -165,6 +184,12 @@ struct ContentView: View {
                         Label("Bibliothek & Geräte aktualisieren", systemImage: "arrow.clockwise")
                     }
 
+                    Button {
+                        settingsCoordinator.showingShortcutsOverlay = true
+                    } label: {
+                        Label("Tastenkürzel-Übersicht (?)", systemImage: "keyboard")
+                    }
+
                     Divider()
 
                     Button {
@@ -195,6 +220,13 @@ struct ContentView: View {
         }
         .onAppear {
             tripStore.undoManager = undoManager
+            tripStore.onFavoritesChanged = { paths, isFavorite in
+                applePhotos.syncFavoriteChangeToApplePhotos(
+                    relativePaths: paths,
+                    isFavorite: isFavorite,
+                    tripStore: tripStore
+                )
+            }
             applePhotos.attachTripStore(tripStore)
             applePhotos.onSilentPullCompleted = { outcome in
                 if outcome.downloadedCount > 0 {
@@ -205,13 +237,71 @@ struct ContentView: View {
                     )
                 }
             }
+            applePhotos.onFavoritesSyncCompleted = { outcome in
+                if let err = outcome.errorMessage {
+                    toastManager.show(
+                        "Favoriten-Sync: \(err)",
+                        icon: "exclamationmark.triangle.fill",
+                        style: .warning
+                    )
+                } else if outcome.importedFromPhotos > 0 || outcome.exportedToPhotos > 0 {
+                    var parts: [String] = []
+                    if outcome.importedFromPhotos > 0 {
+                        parts.append("\(outcome.importedFromPhotos) aus Fotos")
+                    }
+                    if outcome.exportedToPhotos > 0 {
+                        parts.append("\(outcome.exportedToPhotos) nach Fotos")
+                    }
+                    toastManager.show(
+                        "Favoriten abgeglichen: \(parts.joined(separator: " · "))",
+                        icon: "heart.fill",
+                        style: .success
+                    )
+                } else if outcome.matchedCount > 0 {
+                    toastManager.show(
+                        "Alle Favoriten sind bereits synchron (\(outcome.matchedCount) Medien geprüft)",
+                        icon: "checkmark.circle.fill",
+                        style: .info
+                    )
+                } else {
+                    toastManager.show(
+                        "Keine passenden Medien in deiner Apple-Fotos-Mediathek gefunden",
+                        icon: "photo.on.rectangle.angled",
+                        style: .info
+                    )
+                }
+            }
             themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+        }
+        .onKeyboardCommand(enabled: true) { command in
+            if settingsCoordinator.showingShortcutsOverlay {
+                if command == .escape || command == .character("?") {
+                    settingsCoordinator.showingShortcutsOverlay = false
+                    return true
+                }
+                return false
+            }
+            if command == .character("?") {
+                settingsCoordinator.showingShortcutsOverlay = true
+                return true
+            }
+            return false
         }
         .onChange(of: undoManager) { _, newUndo in
             tripStore.undoManager = newUndo
         }
         .onChange(of: settingsCoordinator.openRequestToken) { _, _ in
             openSettings()
+        }
+        .onChange(of: settingsCoordinator.destinationRequestToken) { _, _ in
+            if let dest = settingsCoordinator.requestedDestination {
+                selection = dest
+            }
+        }
+        .onChange(of: settingsCoordinator.searchFocusRequestToken) { _, _ in
+            if selection != .timeline && selection != .favorites {
+                selection = .timeline
+            }
         }
         .onChange(of: tripStore.targetFolderURL) { _, _ in
             applePhotos.attachTripStore(tripStore)
@@ -377,6 +467,7 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 toastManager: toastManager,
+                searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: false,
                 onOpenMap: { selection = .map },
                 onOpenExport: { showingExportSheet = true }
@@ -387,6 +478,7 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 toastManager: toastManager,
+                searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: true,
                 onOpenMap: { selection = .map },
                 onOpenExport: { showingExportSheet = true }

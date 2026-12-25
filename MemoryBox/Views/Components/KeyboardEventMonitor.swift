@@ -9,6 +9,8 @@ enum KeyCommand: Equatable {
     case space
     case returnKey
     case escape
+    case selectAll
+    case deleteSelection
     case character(String)
 }
 
@@ -85,9 +87,20 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
                 }
             }
 
-            // Do not hijack system shortcuts with Command, Control, or Option modifiers
-            let disallowed: NSEvent.ModifierFlags = [.command, .control, .option]
-            if !event.modifierFlags.intersection(disallowed).isEmpty {
+            // Handle safe Command shortcuts that should NOT hijack text-field editing (already excluded above)
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            if mods == [.command] {
+                if event.keyCode == 51 || event.keyCode == 117 { // ⌘⌫ / ⌘⌦
+                    return box.onKey(.deleteSelection) ? nil : event
+                }
+                if event.charactersIgnoringModifiers?.lowercased() == "a" { // ⌘A
+                    return box.onKey(.selectAll) ? nil : event
+                }
+                return event
+            }
+
+            // Do not hijack other system shortcuts with Command, Control, or Option modifiers
+            if !mods.isEmpty {
                 return event
             }
 
@@ -116,6 +129,10 @@ private struct KeyboardEventMonitorModifier: ViewModifier {
         case 36, 76: return .returnKey
         case 53: return .escape
         default:
+            // Preserve '?' (Shift+'/' on US or Shift+''' on Swiss/German layouts)
+            if event.characters == "?" {
+                return .character("?")
+            }
             if let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty {
                 return .character(chars)
             }

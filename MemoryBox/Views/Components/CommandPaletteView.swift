@@ -12,10 +12,12 @@ struct CommandPaletteAction: Identifiable {
 struct CommandPaletteView: View {
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
+    let applePhotos: ApplePhotosService
     let themeManager: ThemeManager
     let updateService: UpdateService
     @Binding var selection: SidebarDestination?
     let onOpenExport: () -> Void
+    let onOpenShortcuts: () -> Void
     let onDismiss: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
@@ -105,6 +107,22 @@ struct CommandPaletteView: View {
             tripStore.scanLibrary()
             deviceMonitor.refreshAll()
         })
+
+        list.append(CommandPaletteAction(
+            id: "act-shortcuts",
+            category: "Hilfe",
+            title: "Tastenkürzel-Übersicht anzeigen",
+            subtitle: "? oder ⌘/ · Alle Shortcuts für Grid, Lightbox & Ingest",
+            icon: "keyboard"
+        ) { onOpenShortcuts() })
+
+        list.append(CommandPaletteAction(
+            id: "act-fav-sync",
+            category: "Apple Fotos",
+            title: "Favoriten (♥) mit Apple Fotos abgleichen",
+            subtitle: "Zwei-Wege-Sync mit deiner Apple-Fotos-Mediathek",
+            icon: "heart.fill"
+        ) { applePhotos.syncAllFavoritesTwoWay(tripStore: tripStore) })
 
         list.append(CommandPaletteAction(
             id: "act-updates",

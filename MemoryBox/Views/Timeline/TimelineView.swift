@@ -6,6 +6,7 @@ struct TimelineView: View {
     let applePhotos: ApplePhotosService
     let themeManager: ThemeManager
     let toastManager: ToastManager
+    let searchFocusToken: Int
     let favoritesOnlyMode: Bool
     let onOpenMap: () -> Void
     let onOpenExport: () -> Void
@@ -13,6 +14,7 @@ struct TimelineView: View {
     @Environment(\.memoryBoxTheme) private var theme
     @Environment(\.undoManager) private var undoManager
 
+    @FocusState private var isSearchFieldFocused: Bool
     @State private var searchText: String = ""
     @State private var mediaFilter: LibraryMediaFilter = .all
     @State private var minRatingFilter: Int = 0
@@ -29,6 +31,7 @@ struct TimelineView: View {
     @State private var hoveredScrubberDayKey: String?
     @State private var scrollToTargetID: String?
     @State private var currentGridColumns: Int = 4
+    @State private var pendingTrashItems: [LibraryMediaItem] = []
     @State private var dateCorrectionService = DateCorrectionService()
     @State private var bulkDateRequest: BulkDateEditRequest?
     @State private var heroCoverImage: NSImage?
@@ -79,6 +82,10 @@ struct TimelineView: View {
                 if newValue != nil {
                     KeyboardFocusHelper.resignTextFocus()
                 }
+            }
+            .onChange(of: searchFocusToken) { _, _ in
+                lightboxItemID = nil
+                isSearchFieldFocused = true
             }
             .onChange(of: filterRefreshKey) { _, _ in
                 refreshFilteredGroups()
@@ -159,6 +166,24 @@ struct TimelineView: View {
                 }
             } message: { report in
                 Text(dateCorrectionReportMessage(report))
+            }
+            .alert(
+                pendingTrashItems.count == 1
+                    ? "«\(pendingTrashItems[0].filename)» in den Papierkorb legen?"
+                    : "\(pendingTrashItems.count) Medien in den Papierkorb legen?",
+                isPresented: Binding(
+                    get: { !pendingTrashItems.isEmpty },
+                    set: { if !$0 { pendingTrashItems = [] } }
+                )
+            ) {
+                Button("Abbrechen", role: .cancel) {
+                    pendingTrashItems = []
+                }
+                Button("In den Papierkorb", role: .destructive) {
+                    performConfirmedTrash()
+                }
+            } message: {
+                Text("Die Dateien werden lokal aus dem Reiseordner in den macOS-Papierkorb verschoben und können dort bei Bedarf wiederhergestellt werden.")
             }
     }
 
@@ -503,6 +528,7 @@ struct TimelineView: View {
                         .foregroundStyle(.secondary)
                     TextField("Ort, Titel, Notiz suchen…", text: $searchText)
                         .textFieldStyle(.plain)
+                        .focused($isSearchFieldFocused)
                         .frame(minWidth: isCompact ? 90 : 150, maxWidth: isCompact ? .infinity : 210)
                     if !searchText.isEmpty {
                         Button {
@@ -845,6 +871,13 @@ struct TimelineView: View {
                                             actionTitle: "Rückgängig",
                                             action: { undoManager?.undo() }
                                         )
+                                    },
+                                    onTrashItem: { item in
+                                        if selectedItemIDs.contains(item.id) && selectedLibraryItems.count > 1 {
+                                            pendingTrashItems = selectedLibraryItems
+                                        } else {
+                                            pendingTrashItems = [item]
+                                        }
                                     }
                                 )
                                 .id(group.dayKey)
@@ -1062,6 +1095,16 @@ struct TimelineView: View {
             .controlSize(.small)
             .disabled(chosen.isEmpty)
             .help("Als Favorit markieren")
+
+            Button(role: .destructive) {
+                pendingTrashItems = chosen
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty)
+            .help("Auswahl in den Papierkorb legen (⌘⌫)")
 
             Button {
                 selectedItemIDs.removeAll()
@@ -1324,6 +1367,26 @@ struct TimelineView: View {
             isSelectionMode = false
             return true
 
+        case .selectAll:
+            let allIDs = Set(items.map(\.id))
+            guard !allIDs.isEmpty else { return false }
+            selectedItemIDs = allIDs
+            focusedItemID = focusedItemID ?? items.first?.id
+            lastSelectedAnchorID = items.last?.id
+            isSelectionMode = true
+            toastManager.show(
+                "\(allIDs.count) Medien ausgewählt",
+                icon: "checkmark.circle.fill",
+                style: .info
+            )
+            return true
+
+        case .deleteSelection:
+            let targets = activeGridTargetItems
+            guard !targets.isEmpty else { return false }
+            pendingTrashItems = targets
+            return true
+
         case .character("f"):
             let targets = activeGridTargetItems
             guard !targets.isEmpty else { return false }
@@ -1407,6 +1470,47 @@ struct TimelineView: View {
         scrollToTargetID = nextID
     }
 
+    private func performConfirmedTrash() {
+        let targets = pendingTrashItems
+        pendingTrashItems = []
+        guard !targets.isEmpty else { return }
+
+        let targetIDs = Set(targets.map(\.id))
+        var nextLightboxID: String? = lightboxItemID
+        if let currentLightbox = lightboxItemID, targetIDs.contains(currentLightbox) {
+            let remaining = flattenedVisibleItems.filter { !targetIDs.contains($0.id) }
+            if let oldIdx = flattenedVisibleItems.firstIndex(where: { $0.id == currentLightbox }), !remaining.isEmpty {
+                let nextIdx = min(oldIdx, remaining.count - 1)
+                nextLightboxID = remaining[nextIdx].id
+            } else {
+                nextLightboxID = nil
+            }
+        }
+
+        let result = tripStore.trashItems(targets)
+        selectedItemIDs.subtract(targetIDs)
+        if let focused = focusedItemID, targetIDs.contains(focused) {
+            focusedItemID = nextLightboxID
+        }
+        lightboxItemID = nextLightboxID
+        if selectedItemIDs.isEmpty {
+            isSelectionMode = false
+        }
+
+        if result.trashedCount > 0 {
+            toastManager.show(
+                result.trashedCount == 1
+                    ? "1 Datei in den Papierkorb verschoben"
+                    : "\(result.trashedCount) Dateien in den Papierkorb verschoben",
+                icon: "trash.fill",
+                style: .info
+            )
+        }
+        if let firstErr = result.errors.first {
+            toastManager.show(firstErr, icon: "exclamationmark.triangle.fill", style: .warning)
+        }
+    }
+
     private func handleLightboxKeyCommand(_ command: KeyCommand) -> Bool {
         switch command {
         case .leftArrow, .upArrow:
@@ -1425,6 +1529,12 @@ struct TimelineView: View {
             }
             lightboxItemID = nil
             return true
+        case .deleteSelection:
+            if let current = lightboxItem {
+                pendingTrashItems = [current]
+                return true
+            }
+            return false
         case .character("f"):
             if let currentID = lightboxItemID {
                 tripStore.toggleFavorite(for: currentID)

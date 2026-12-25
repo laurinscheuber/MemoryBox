@@ -19,6 +19,7 @@ struct DaySectionView: View {
     let onCorrectItemDate: (LibraryMediaItem) -> Void
     let onOpenItem: (LibraryMediaItem) -> Void
     let onSetAsTripCover: (LibraryMediaItem) -> Void
+    let onTrashItem: (LibraryMediaItem) -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -103,6 +104,9 @@ struct DaySectionView: View {
                             },
                             onSetAsTripCover: {
                                 onSetAsTripCover(item)
+                            },
+                            onTrash: {
+                                onTrashItem(item)
                             }
                         )
                         .id(item.id)

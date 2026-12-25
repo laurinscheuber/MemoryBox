@@ -19,6 +19,7 @@ struct LibraryGridItemView: View {
     let onCorrectDate: (() -> Void)?
     let onOpen: () -> Void
     let onSetAsTripCover: () -> Void
+    var onTrash: (() -> Void)? = nil
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -101,6 +102,17 @@ struct LibraryGridItemView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([item.url])
             } label: {
                 Label("Im Finder zeigen", systemImage: "folder")
+            }
+            if let onTrash {
+                Divider()
+                Button(role: .destructive) {
+                    onTrash()
+                } label: {
+                    let label = (isSelected && selectedCount > 1)
+                        ? "\(selectedCount) ausgewählte in Papierkorb legen"
+                        : "In den Papierkorb legen"
+                    Label(label, systemImage: "trash")
+                }
             }
         }
         .task(id: item.id) {
