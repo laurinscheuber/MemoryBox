@@ -18,6 +18,7 @@ struct TimelineView: View {
     @State private var sortOrder: DaySortOrder = .newestFirst
     @State private var lightboxItemID: String?
     @State private var showingApplePhotosPopover: Bool = false
+    @State private var showingFilterPopover: Bool = false
     @State private var isSelectionMode: Bool = false
     @State private var selectedItemIDs: Set<String> = []
     @State private var lastSelectedAnchorID: String?
@@ -238,7 +239,7 @@ struct TimelineView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Bespoke Crisp Retina Trip Cover Hero Banner
+    // MARK: - Uncluttered Crisp Retina Trip Cover Hero Banner
 
     private var tripHeroBanner: some View {
         let totalPhotos = tripStore.totalPhotoCount
@@ -248,82 +249,53 @@ struct TimelineView: View {
         let cornerRadius = theme.style.cardCornerRadius + 2
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Top bar inside Hero: Style badge + Dates on left, Quick Actions on right
+            // Subtle top row: date range pill left, one discreet corner menu right so the photo breathes
             HStack(alignment: .center, spacing: 8) {
-                Text(favoritesOnlyMode ? "HIGHLIGHTS" : theme.style.displayName.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: theme.style.metaDesign))
-                    .tracking(1.1)
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(theme.accent, in: Capsule())
-
                 if let rangeText = tripStore.tripDateRangeText {
                     Text(rangeText)
                         .font(theme.metaFont(size: 11))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(.black.opacity(0.42), in: Capsule())
+                        .background(.black.opacity(0.38), in: Capsule())
                 }
 
                 Spacer(minLength: 12)
 
-                Button {
-                    themeManager.showingDesignStudio = true
-                } label: {
-                    HStack(spacing: 6) {
-                        HStack(spacing: -3) {
-                            Circle().fill(theme.accent).frame(width: 10, height: 10)
-                                .overlay(Circle().strokeBorder(.white, lineWidth: 1))
-                            Circle().fill(theme.secondaryAccent).frame(width: 10, height: 10)
-                                .overlay(Circle().strokeBorder(.white, lineWidth: 1))
-                        }
-                        Text("Stil & Titelbild")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
+                Menu {
+                    Button {
+                        tripStore.chooseTripCoverFromDisk()
+                    } label: {
+                        Label("Titelbild ändern…", systemImage: "photo.artframe")
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .help("Reise-Titelbild, Stil & Farbpalette anpassen (⌘,)")
-
-                Button {
-                    onOpenExport()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "book.closed.fill")
-                            .font(.caption)
-                        Text("Export")
-                            .font(.caption.weight(.semibold))
+                    Button {
+                        themeManager.showingDesignStudio = true
+                    } label: {
+                        Label("Design & Farbwelt…", systemImage: "paintpalette")
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .help("Als PDF-Reisebuch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
-
-                Button {
-                    onOpenMap()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "map.fill")
-                            .font(.caption)
-                        Text("Reisekarte")
-                            .font(.caption.weight(.semibold))
+                    Divider()
+                    Button {
+                        onOpenExport()
+                    } label: {
+                        Label("Reise exportieren…", systemImage: "book.closed")
                     }
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(theme.accent, in: Capsule())
+                    Button {
+                        onOpenMap()
+                    } label: {
+                        Label("Auf Reisekarte zeigen", systemImage: "map")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.black.opacity(0.38), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.8))
                 }
-                .buttonStyle(.plain)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Titelbild, Design & Export")
             }
 
             Spacer(minLength: 24)
@@ -343,10 +315,9 @@ struct TimelineView: View {
                         if totalVideos > 0 {
                             heroStatPill(icon: "video", text: "\(totalVideos) Videos")
                         }
-                        heroStatPill(
-                            icon: "map",
-                            text: mappedStops > 0 ? "\(mappedStops) auf Karte" : "Karte verorten"
-                        )
+                        if mappedStops > 0 {
+                            heroStatPill(icon: "map", text: "\(mappedStops) Orte")
+                        }
                     }
                 }
 
@@ -372,10 +343,10 @@ struct TimelineView: View {
                 // Clean, subtle top & bottom scrims ONLY — zero blur, keeps the cover photo razor-sharp!
                 LinearGradient(
                     stops: [
-                        .init(color: .black.opacity(0.32), location: 0.0),
-                        .init(color: .black.opacity(0.06), location: 0.34),
-                        .init(color: .black.opacity(0.16), location: 0.58),
-                        .init(color: .black.opacity(0.76), location: 1.0),
+                        .init(color: .black.opacity(0.26), location: 0.0),
+                        .init(color: .black.opacity(0.04), location: 0.32),
+                        .init(color: .black.opacity(0.14), location: 0.58),
+                        .init(color: .black.opacity(0.74), location: 1.0),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -385,9 +356,8 @@ struct TimelineView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(theme.isDark ? 0.36 : 0.14), radius: 14, y: 5)
     }
 
     private func heroStatPill(icon: String, text: String) -> some View {
@@ -405,62 +375,163 @@ struct TimelineView: View {
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
     }
 
-    // MARK: - Filter Toolbar
+    // MARK: - Calm Single-Row Filter Toolbar
+
+    private var hasActiveSecondaryFilters: Bool {
+        !selectedCamera.isEmpty || minRatingFilter > 0 || sortOrder != .newestFirst
+    }
 
     private var filterToolbar: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 10) {
-                // Search bar for location, day title, day note, item note, filename
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(theme.accent)
-                    TextField("Ort, Titel, Notiz suchen…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .frame(width: 220)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(theme.border, lineWidth: 1)
-                )
-
-                if tripStore.isScanningLibrary {
-                    HStack(spacing: 5) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text("Scanne…")
-                            .font(.caption)
+        HStack(spacing: 10) {
+            // Search field
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Ort, Titel, Notiz suchen…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .frame(minWidth: 150, maxWidth: 210)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
+                    .buttonStyle(.plain)
                 }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.border, lineWidth: 1)
+            )
 
-                Spacer()
-
-                Button {
-                    openBulkDateCorrectionForCurrentScope()
-                } label: {
-                    if !selectedLibraryItems.isEmpty {
-                        Label("Datum korrigieren (\(selectedLibraryItems.count))", systemImage: "clock.arrow.2.circlepath")
-                    } else {
-                        Label("Datum korrigieren", systemImage: "clock.arrow.2.circlepath")
+            if !favoritesOnlyMode {
+                Picker("Medienfilter", selection: $mediaFilter) {
+                    ForEach(LibraryMediaFilter.allCases) { option in
+                        Text(option.label).tag(option)
                     }
                 }
-                .buttonStyle(.bordered)
-                .tint(!selectedLibraryItems.isEmpty ? theme.accent : nil)
-                .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
-                .help("Datum & Uhrzeit für ausgewählte Fotos/Videos (oder alle sichtbaren) korrigieren")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 310)
+            }
 
+            // Consolidated Filter & Sort Popover (Camera, Stars, Sort Order)
+            Button {
+                showingFilterPopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: hasActiveSecondaryFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(hasActiveSecondaryFilters ? theme.accent : .secondary)
+                    Text("Filter")
+                }
+            }
+            .buttonStyle(.bordered)
+            .popover(isPresented: $showingFilterPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Filter & Sortierung")
+                        .font(.headline)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Kamera")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("Kamera", selection: $selectedCamera) {
+                            Text("Alle Kameras").tag("")
+                            ForEach(tripStore.availableCameraModels, id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Mindestbewertung")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("Bewertung", selection: $minRatingFilter) {
+                            Text("Alle Sterne").tag(0)
+                            Text("★ 3+").tag(3)
+                            Text("★ 4+").tag(4)
+                            Text("★ 5").tag(5)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Sortierung")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("Sortierung", selection: $sortOrder) {
+                            ForEach(DaySortOrder.allCases) { order in
+                                Text(order.label).tag(order)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    if hasActiveSecondaryFilters {
+                        Button("Zurücksetzen") {
+                            selectedCamera = ""
+                            minRatingFilter = 0
+                            sortOrder = .newestFirst
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(14)
+                .frame(width: 280)
+            }
+            .help("Nach Kamera, Sternen filtern oder Reihenfolge ändern")
+
+            if tripStore.isScanningLibrary {
+                ProgressView()
+                    .controlSize(.mini)
+                    .help("Scanne Reiseordner…")
+            }
+
+            Spacer(minLength: 8)
+
+            // Apple Photos Sync (single direct entry point with live badge)
+            Button {
+                showingApplePhotosPopover.toggle()
+            } label: {
+                let unsynced = tripStore.unsyncedApplePhotosTotalCount
+                let pendingPull = applePhotos.pendingPullCount
+                let lowRes = applePhotos.lowResolutionPhotos(in: tripStore).count
+                let badgeCount = pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced)
+                HStack(spacing: 5) {
+                    Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
+                        .foregroundStyle(lowRes > 0 ? Color.orange : (badgeCount > 0 ? theme.accent : Color.green))
+                    Text("Apple Fotos")
+                    if badgeCount > 0 {
+                        Text("\(badgeCount)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background((pendingPull > 0 || lowRes > 0) ? Color.orange : theme.accent, in: Capsule())
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
+                ApplePhotosSettingsPopover(
+                    tripStore: tripStore,
+                    applePhotos: applePhotos,
+                    showBulkUploadAction: true
+                )
+            }
+            .help("Apple-Fotos Zwei-Wege-Sync & Qualität verwalten")
+
+            // Consolidated Actions Menu (replaces 4 separate toolbar buttons)
+            Menu {
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         isSelectionMode.toggle()
@@ -470,95 +541,39 @@ struct TimelineView: View {
                         }
                     }
                 } label: {
-                    Label(
-                        isSelectionMode ? "Auswahl beenden" : "Auswählen",
-                        systemImage: isSelectionMode ? "checkmark.circle.fill" : "checkmark.circle"
-                    )
+                    Label(isSelectionMode ? "Auswahl beenden" : "Bilder auswählen", systemImage: "checkmark.circle")
                 }
-                .buttonStyle(.bordered)
-                .help("Bilder direkt in der Ansicht selektieren (auch per Hover-Kreis, ⌘-Klick oder Shift-Klick für ganze Bereiche)")
 
                 Button {
-                    showingApplePhotosPopover.toggle()
+                    openBulkDateCorrectionForCurrentScope()
                 } label: {
-                    let unsynced = tripStore.unsyncedApplePhotosTotalCount
-                    let pendingPull = applePhotos.pendingPullCount
-                    let badgeCount = pendingPull > 0 ? pendingPull : unsynced
-                    HStack(spacing: 5) {
-                        Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
-                            .foregroundStyle(badgeCount > 0 ? theme.accent : Color.green)
-                        Text("Apple Fotos")
-                        if badgeCount > 0 {
-                            Text("\(badgeCount)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(theme.onAccent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(pendingPull > 0 ? Color.orange : theme.accent, in: Capsule())
-                        }
-                    }
+                    Label("Datum & Uhrzeit korrigieren…", systemImage: "clock.arrow.2.circlepath")
                 }
-                .buttonStyle(.bordered)
-                .popover(isPresented: $showingApplePhotosPopover, arrowEdge: .bottom) {
-                    ApplePhotosSettingsPopover(
-                        tripStore: tripStore,
-                        applePhotos: applePhotos,
-                        showBulkUploadAction: true
-                    )
+                .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
+
+                Divider()
+
+                Button {
+                    onOpenExport()
+                } label: {
+                    Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
                 }
-                .help("Apple-Fotos Zwei-Wege-Sync & Ziel-Album verwalten")
 
                 Button {
                     tripStore.scanLibrary()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Label("Ordner neu scannen", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
-                .help("Zielordner neu scannen")
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
-
-            HStack(spacing: 12) {
-                if !favoritesOnlyMode {
-                    Picker("Medienfilter", selection: $mediaFilter) {
-                        ForEach(LibraryMediaFilter.allCases) { option in
-                            Text(option.label).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 340)
-                }
-
-                Picker("Kamera", selection: $selectedCamera) {
-                    Text("Alle Kameras").tag("")
-                    ForEach(tripStore.availableCameraModels, id: \.self) { model in
-                        Text(model).tag(model)
-                    }
-                }
-                .frame(maxWidth: 195)
-
-                Picker("Bewertung", selection: $minRatingFilter) {
-                    Text("★ Alle").tag(0)
-                    Text("★ 3+").tag(3)
-                    Text("★ 4+").tag(4)
-                    Text("★ 5").tag(5)
-                }
-                .frame(width: 116)
-
-                Spacer()
-
-                Picker("Sortierung", selection: $sortOrder) {
-                    ForEach(DaySortOrder.allCases) { order in
-                        Text(order.label).tag(order)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 240)
-            }
+            .menuStyle(.borderedButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Weitere Aktionen: Auswählen, Datum korrigieren, Export & Neu scannen")
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
         .background(theme.cardBackground.opacity(0.9))
     }
 
@@ -973,7 +988,14 @@ struct TimelineView: View {
         case .rightArrow, .downArrow:
             navigateLightbox(by: 1)
             return true
-        case .escape, .space:
+        case .escape:
+            lightboxItemID = nil
+            return true
+        case .space:
+            // For videos, let Space pass through to LibraryLightboxView to play/pause the video
+            if lightboxItem?.mediaKind == .video {
+                return false
+            }
             lightboxItemID = nil
             return true
         case .character("f"):

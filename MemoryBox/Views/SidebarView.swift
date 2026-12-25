@@ -5,14 +5,12 @@ struct SidebarView: View {
     @Binding var selection: SidebarDestination?
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
-    let backupService: BackupService
     let updateService: UpdateService
-    let themeManager: ThemeManager
+    let onOpenSettings: (MemoryBoxSettingsTab) -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
 
     @State private var showingNewTripSheet: Bool = false
-    @State private var showingBackupPopover: Bool = false
     @State private var renamingTrip: SavedTrip?
     @State private var renameDraft: String = ""
 
@@ -39,7 +37,7 @@ struct SidebarView: View {
             sidebarFooter
         }
         .background(theme.sidebarBackground)
-        .navigationSplitViewColumnWidth(min: 248, ideal: 274, max: 336)
+        .navigationSplitViewColumnWidth(min: 238, ideal: 262, max: 320)
         .sheet(isPresented: $showingNewTripSheet) {
             NewTripSheetView(tripStore: tripStore)
                 .environment(\.memoryBoxTheme, theme)
@@ -66,7 +64,7 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - Brand Crest Header
+    // MARK: - Calm Brand Header
 
     private var brandHeader: some View {
         HStack(spacing: 10) {
@@ -79,45 +77,24 @@ struct SidebarView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 32, height: 32)
-                    .shadow(color: theme.accent.opacity(0.32), radius: 5, y: 2)
+                    .frame(width: 30, height: 30)
 
                 Image(systemName: "camera.aperture")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(theme.onAccent)
             }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("MemoryBox")
-                    .font(theme.heroTitleFont(size: 16))
-                    .foregroundStyle(.primary)
-                Text(theme.style.displayName)
-                    .font(theme.metaFont(size: 10))
-                    .foregroundStyle(theme.accent)
-            }
+            Text("MemoryBox")
+                .font(theme.heroTitleFont(size: 16))
+                .foregroundStyle(.primary)
 
             Spacer()
-
-            Button {
-                themeManager.showingDesignStudio = true
-            } label: {
-                HStack(spacing: 3) {
-                    Circle().fill(theme.accent).frame(width: 7, height: 7)
-                    Circle().fill(theme.secondaryAccent).frame(width: 7, height: 7)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(theme.cardBackground, in: Capsule())
-                .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .help("Design, Farben & Stil anpassen (⌘,)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
     }
 
-    // MARK: - Trips Section (with Profile Picture Avatars!)
+    // MARK: - Trips Section
 
     private var tripsSection: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -142,7 +119,7 @@ struct SidebarView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "plus.circle.fill")
                             .foregroundStyle(theme.accent)
-                        Text("Erste Ferien-Ablage erstellen…")
+                        Text("Erste Reise erstellen…")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                         Spacer()
@@ -213,7 +190,6 @@ struct SidebarView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(isActive ? theme.accent.opacity(0.55) : Color.clear, lineWidth: 1.2)
             )
-            .shadow(color: .black.opacity(isActive ? (theme.isDark ? 0.25 : 0.06) : 0), radius: 5, y: 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -316,7 +292,7 @@ struct SidebarView: View {
 
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionHeader("KAMERAS & SD-KARTEN") {
+            sectionHeader("GERÄTE") {
                 Button {
                     deviceMonitor.refreshAll()
                 } label: {
@@ -325,22 +301,15 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Geräte neu scannen")
+                .help("Kameras & SD-Karten neu scannen")
             }
 
             if deviceMonitor.devices.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Keine Geräte verbunden", systemImage: "cable.connector.horizontal")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text("Kamera per USB-C oder SD-Karte anschliessen.")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.cardBackground.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border.opacity(0.7), lineWidth: 1))
+                Text("Kamera per USB-C oder SD-Karte anschliessen.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
             } else {
                 VStack(spacing: 5) {
                     ForEach(deviceMonitor.devices) { device in
@@ -388,14 +357,6 @@ struct SidebarView: View {
                         .padding(.vertical, 2)
                         .background(isSelected ? theme.onAccent : theme.accent, in: Capsule())
                         .help("\(newCount) neue Dateien")
-                } else {
-                    Text("0")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(isSelected ? theme.onAccent.opacity(0.8) : .secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(isSelected ? Color.black.opacity(0.18) : theme.cardBackground, in: Capsule())
-                        .help("Keine neuen Dateien")
                 }
 
                 if device.isEjectable {
@@ -435,119 +396,50 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - Footer
+    // MARK: - Minimal Single-Row Footer
 
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let storage = StorageInfoService.info(for: tripStore.targetFolderURL) {
-                HStack(spacing: 6) {
-                    Image(systemName: "internaldrive")
-                        .font(.caption2)
-                        .foregroundStyle(storage.isLowSpace ? .orange : .secondary)
-                    Text(storage.freeText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(storage.isLowSpace ? .orange : .secondary)
-                    Spacer()
-                    ProgressView(value: storage.usedFraction)
-                        .progressViewStyle(.linear)
-                        .frame(width: 68)
-                        .tint(storage.isLowSpace ? .orange : theme.accent)
-                }
-                .help("Freier Speicherplatz auf «\(storage.volumeName)»: \(storage.summaryText)")
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    showingNewTripSheet = true
-                } label: {
-                    Label("Neue Ablage", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if tripStore.targetFolderURL != nil {
-                    Button {
-                        showingBackupPopover.toggle()
-                    } label: {
-                        Image(systemName: backupService.isBackingUp ? "arrow.triangle.2.circlepath" : "externaldrive.fill.badge.checkmark")
-                            .foregroundStyle(tripStore.backupFolderURL != nil ? theme.accent : Color.secondary)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .popover(isPresented: $showingBackupPopover, arrowEdge: .trailing) {
-                        BackupPopoverView(tripStore: tripStore, backupService: backupService)
-                    }
-                    .help("Backup-SSD Spiegelung")
-
-                    Button {
-                        tripStore.revealTargetFolderInFinder()
-                    } label: {
-                        Image(systemName: "arrow.up.forward.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Aktiven Reiseordner im Finder öffnen")
-                }
-            }
-
-            // Prominent Design & Style launcher
+        HStack(spacing: 8) {
             Button {
-                themeManager.showingDesignStudio = true
+                onOpenSettings(updateService.availableUpdate != nil ? .updates : .design)
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "paintpalette.fill")
-                        .foregroundStyle(theme.accent)
-                    Text("Design & Stil")
+                    Image(systemName: "gearshape")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("Einstellungen")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
                     Spacer()
-                    HStack(spacing: 3) {
-                        Circle().fill(theme.accent).frame(width: 8, height: 8)
-                        Circle().fill(theme.secondaryAccent).frame(width: 8, height: 8)
+                    if let update = updateService.availableUpdate {
+                        Text(update.tagName)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(theme.accent, in: Capsule())
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .help("Design-Stil, Farbpalette & Reise-Titelbild anpassen (⌘,)")
+            .buttonStyle(.plain)
+            .help("Design, Titelbild, Backup-SSD & Updates (⌘,)")
 
-            // Prominent, always-visible Update button
-            if let update = updateService.availableUpdate {
-                Button {
-                    updateService.checkForUpdatesInteractively()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle.fill")
-                        Text("Update \(update.tagName) installieren")
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .help("Neue Version \(update.tagName) direkt herunterladen und installieren")
-            } else {
-                Button {
-                    updateService.checkForUpdatesInteractively()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("Nach Updates suchen")
-                        Spacer()
-                        Text("v\(updateService.currentVersion)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .help("Prüft auf GitHub nach einer neueren Version von MemoryBox")
+            Button {
+                showingNewTripSheet = true
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(6)
             }
+            .buttonStyle(.plain)
+            .help("Neue Reise-Ablage erstellen oder Ordner hinzufügen")
         }
-        .padding(12)
-        .background(theme.cardBackground.opacity(0.65))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     private func sectionHeader(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {

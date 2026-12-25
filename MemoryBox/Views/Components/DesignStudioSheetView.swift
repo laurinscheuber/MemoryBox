@@ -4,6 +4,7 @@ import SwiftUI
 struct DesignStudioSheetView: View {
     let tripStore: TripStore
     @Bindable var themeManager: ThemeManager
+    var embeddedInSettings: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.memoryBoxTheme) private var theme
@@ -17,10 +18,12 @@ struct DesignStudioSheetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            if !embeddedInSettings {
+                headerBar
 
-            Divider()
-                .overlay(theme.border)
+                Divider()
+                    .overlay(theme.border)
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -32,35 +35,38 @@ struct DesignStudioSheetView: View {
                 .padding(22)
             }
 
-            Divider()
-                .overlay(theme.border)
+            if !embeddedInSettings {
+                Divider()
+                    .overlay(theme.border)
 
-            HStack {
-                HStack(spacing: 6) {
-                    ForEach(Array(theme.swatches.enumerated()), id: \.offset) { _, swatch in
-                        Circle()
-                            .fill(swatch.swiftUIColor)
-                            .frame(width: 12, height: 12)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.45), lineWidth: 0.75))
+                HStack {
+                    HStack(spacing: 6) {
+                        ForEach(Array(theme.swatches.enumerated()), id: \.offset) { _, swatch in
+                            Circle()
+                                .fill(swatch.swiftUIColor)
+                                .frame(width: 12, height: 12)
+                                .overlay(Circle().strokeBorder(.white.opacity(0.45), lineWidth: 0.75))
+                        }
+                        Text("\(theme.style.displayName) · \(theme.sourceLabel)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Text("\(theme.style.displayName) · \(theme.sourceLabel)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
 
-                Spacer()
+                    Spacer()
 
-                Button("Fertig") {
-                    dismiss()
+                    Button("Fertig") {
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 14)
+                .background(theme.cardBackground)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
-            .background(theme.cardBackground)
         }
-        .frame(width: 680, height: 640)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: embeddedInSettings ? nil : 680, minHeight: embeddedInSettings ? nil : 640)
         .background(theme.canvasBackground)
         .task(id: tripStore.effectiveCoverImageURL) {
             await loadCoverPreview()

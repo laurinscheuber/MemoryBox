@@ -10,6 +10,8 @@ struct MemoryBoxApp: App {
     @State private var themeManager = ThemeManager()
     @State private var showingExportSheet = false
     @State private var showingCommandPalette = false
+    @State private var showingSettingsSheet = false
+    @State private var settingsTab: MemoryBoxSettingsTab = .design
 
     var body: some Scene {
         WindowGroup("MemoryBox") {
@@ -21,7 +23,9 @@ struct MemoryBoxApp: App {
                 updateService: updateService,
                 themeManager: themeManager,
                 showingExportSheet: $showingExportSheet,
-                showingCommandPalette: $showingCommandPalette
+                showingCommandPalette: $showingCommandPalette,
+                showingSettingsSheet: $showingSettingsSheet,
+                settingsTab: $settingsTab
             )
             .onAppear {
                 deviceMonitor.startMonitoring()
@@ -33,13 +37,16 @@ struct MemoryBoxApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Design & Stil anpassen…") {
-                    themeManager.showingDesignStudio = true
+                Button("Einstellungen & Design…") {
+                    settingsTab = .design
+                    showingSettingsSheet = true
                 }
                 .keyboardShortcut(",", modifiers: [.command])
 
                 Button("Nach Updates suchen…") {
-                    updateService.checkForUpdatesInteractively()
+                    settingsTab = .updates
+                    showingSettingsSheet = true
+                    updateService.checkForUpdates(silent: false)
                 }
             }
             CommandGroup(replacing: .newItem) {

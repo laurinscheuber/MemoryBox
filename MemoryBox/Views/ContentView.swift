@@ -10,6 +10,8 @@ struct ContentView: View {
     @Bindable var themeManager: ThemeManager
     @Binding var showingExportSheet: Bool
     @Binding var showingCommandPalette: Bool
+    @Binding var showingSettingsSheet: Bool
+    @Binding var settingsTab: MemoryBoxSettingsTab
 
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -29,9 +31,11 @@ struct ContentView: View {
                     selection: $selection,
                     tripStore: tripStore,
                     deviceMonitor: deviceMonitor,
-                    backupService: backupService,
                     updateService: updateService,
-                    themeManager: themeManager
+                    onOpenSettings: { tab in
+                        settingsTab = tab
+                        showingSettingsSheet = true
+                    }
                 )
             } detail: {
                 detailContent
@@ -101,45 +105,74 @@ struct ContentView: View {
                 Button {
                     showingCommandPalette.toggle()
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                        Text("⌘K")
-                            .font(.caption.weight(.semibold).monospaced())
-                    }
+                    Image(systemName: "magnifyingglass")
                 }
                 .help("Schnellzugriff / Befehlspalette öffnen (⌘K)")
 
-                Button {
-                    showingExportSheet = true
-                } label: {
-                    Label("Export", systemImage: "book.closed.fill")
-                }
-                .disabled(tripStore.targetFolderURL == nil)
-                .help("Reise als PDF-Buch, Web-Galerie oder Highlight-Reel exportieren (⌘E)")
+                Menu {
+                    Button {
+                        settingsTab = .design
+                        showingSettingsSheet = true
+                    } label: {
+                        Label("Design & Titelbild…", systemImage: "paintpalette")
+                    }
 
-                Button {
-                    themeManager.showingDesignStudio = true
+                    Button {
+                        showingExportSheet = true
+                    } label: {
+                        Label("Reise exportieren (PDF / Web / Reel)…", systemImage: "book.closed")
+                    }
+                    .disabled(tripStore.targetFolderURL == nil)
+
+                    Button {
+                        settingsTab = .backupAndStorage
+                        showingSettingsSheet = true
+                    } label: {
+                        Label("Backup-SSD & Speicher…", systemImage: "externaldrive")
+                    }
+
+                    if tripStore.targetFolderURL != nil {
+                        Button {
+                            tripStore.revealTargetFolderInFinder()
+                        } label: {
+                            Label("Reiseordner im Finder öffnen", systemImage: "folder")
+                        }
+                    }
+
+                    Button {
+                        tripStore.scanLibrary()
+                        deviceMonitor.refreshAll()
+                        applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                    } label: {
+                        Label("Bibliothek & Geräte aktualisieren", systemImage: "arrow.clockwise")
+                    }
+
+                    Divider()
+
+                    Button {
+                        settingsTab = .updates
+                        showingSettingsSheet = true
+                        updateService.checkForUpdates(silent: false)
+                    } label: {
+                        if let update = updateService.availableUpdate {
+                            Label("Update \(update.tagName) installieren…", systemImage: "arrow.down.circle.fill")
+                        } else {
+                            Label("Nach Updates suchen… (v\(updateService.currentVersion))", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
                 } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(resolvedTheme.accent)
-                            .frame(width: 9, height: 9)
-                        Text("Design")
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "ellipsis.circle")
+                        if updateService.availableUpdate != nil {
+                            Circle()
+                                .fill(resolvedTheme.accent)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 2, y: -2)
+                        }
                     }
                 }
-                .help("Design-Stil, Farbwelt & Reise-Titelbild anpassen (⌘,)")
-
-                Button {
-                    updateService.checkForUpdatesInteractively()
-                } label: {
-                    if let update = updateService.availableUpdate {
-                        Label("Update \(update.tagName)", systemImage: "arrow.down.circle.fill")
-                    } else {
-                        Label("Updates", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .tint(updateService.availableUpdate != nil ? resolvedTheme.accent : nil)
-                .help("Auf GitHub nach neuen MemoryBox-Releases suchen (aktuell v\(updateService.currentVersion))")
+                .menuIndicator(.hidden)
+                .help("Einstellungen, Design, Export & Updates")
             }
         }
         .onAppear {
@@ -152,6 +185,20 @@ struct ContentView: View {
         }
         .onChange(of: tripStore.effectiveCoverImageURL) { _, newCoverURL in
             themeManager.updateActiveTripCover(newCoverURL)
+        }
+        .onChange(of: themeManager.showingDesignStudio) { _, shouldOpen in
+            if shouldOpen {
+                themeManager.showingDesignStudio = false
+                settingsTab = .design
+                showingSettingsSheet = true
+            }
+        }
+        .onChange(of: updateService.showingUpdateSheet) { _, shouldOpen in
+            if shouldOpen {
+                updateService.showingUpdateSheet = false
+                settingsTab = .updates
+                showingSettingsSheet = true
+            }
         }
         .onChange(of: deviceMonitor.devices) { _, newDevices in
             let activeIDs = Set(newDevices.map(\.id))
@@ -193,17 +240,17 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $updateService.showingUpdateSheet) {
-            UpdateSheetView(updateService: updateService)
-                .environment(\.memoryBoxTheme, resolvedTheme)
-                .tint(resolvedTheme.accent)
-                .preferredColorScheme(resolvedTheme.preferredColorScheme)
-        }
-        .sheet(isPresented: $themeManager.showingDesignStudio) {
-            DesignStudioSheetView(tripStore: tripStore, themeManager: themeManager)
-                .environment(\.memoryBoxTheme, resolvedTheme)
-                .tint(resolvedTheme.accent)
-                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+        .sheet(isPresented: $showingSettingsSheet) {
+            SettingsSheetView(
+                tripStore: tripStore,
+                themeManager: themeManager,
+                backupService: backupService,
+                updateService: updateService,
+                selectedTab: $settingsTab
+            )
+            .environment(\.memoryBoxTheme, resolvedTheme)
+            .tint(resolvedTheme.accent)
+            .preferredColorScheme(resolvedTheme.preferredColorScheme)
         }
         .sheet(isPresented: $showingExportSheet) {
             TripExportSheetView(tripStore: tripStore)
