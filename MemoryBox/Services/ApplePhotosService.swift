@@ -1,7 +1,10 @@
 import AppKit
 import Foundation
+import ImageIO
 import Observation
+import os
 import Photos
+import UniformTypeIdentifiers
 
 struct ApplePhotosAlbumOption: Identifiable, Hashable, Sendable {
     let id: String
@@ -452,10 +455,12 @@ final class ApplePhotosService: NSObject {
                     break
                 }
 
-                guard let resource = Self.selectPrimaryResource(for: asset) else {
-                    continue
-                }
-                let displayName = resource.originalFilename.isEmpty ? "IMG_\(index + 1).JPG" : resource.originalFilename
+                let bestAsset = config.sourceAlbumIsShared
+                    ? (self.findHigherResolutionLibraryMatch(for: asset) ?? asset)
+                    : asset
+                let preferredResource = Self.selectPrimaryResource(for: bestAsset)
+                let fallbackFilename = preferredResource?.originalFilename ?? ""
+                let displayName = fallbackFilename.isEmpty ? "IMG_\(index + 1).JPG" : fallbackFilename
 
                 self.uploadProgress = ApplePhotosSyncProgress(
                     direction: .pullFromPhotos,
@@ -465,12 +470,13 @@ final class ApplePhotosService: NSObject {
                 )
 
                 do {
-                    let result = try await Self.exportResourceToTripFolder(
-                        resource: resource,
-                        assetCreationDate: asset.creationDate,
+                    let result = try await Self.exportAssetFullResolutionToTripFolder(
+                        asset: bestAsset,
+                        fallbackResource: preferredResource,
+                        assetCreationDate: bestAsset.creationDate ?? asset.creationDate,
                         targetFolderURL: targetFolderURL
                     )
-                    let coord = asset.location?.coordinate
+                    let coord = bestAsset.location?.coordinate ?? asset.location?.coordinate
                     let lat: Double? = (coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil
                     let lon: Double? = (lat != nil) ? coord?.longitude : nil
                     tripStore.recordApplePhotosPulled(
@@ -511,6 +517,126 @@ final class ApplePhotosService: NSObject {
                     errors: errors
                 )
             }
+        }
+    }
+
+    /// Counts previously imported local photos that look like tiny Shared-Album thumbnails (`<= 640px`).
+    func lowResolutionPhotos(in tripStore: TripStore) -> [LibraryMediaItem] {
+        tripStore.libraryItems.filter { item in
+            guard item.mediaKind == .photo, !item.isRaw else { return false }
+            let maxDim = max(item.exif.width ?? 0, item.exif.height ?? 0)
+            return maxDim > 0 && maxDim <= 640
+        }
+    }
+
+    /// Re-downloads any tiny `<= 640px` Apple-Photos-pulled images at full iCloud resolution and replaces them in-place.
+    func repairLowResolutionPhotos(tripStore: TripStore) {
+        guard !isBusy else { return }
+        let config = tripStore.applePhotosPullConfig
+        guard config.isConfigured else { return }
+
+        let candidates = lowResolutionPhotos(in: tripStore)
+        guard !candidates.isEmpty else { return }
+
+        isPulling = true
+        cancelRequested = false
+
+        pullTask = Task { [weak self] in
+            guard let self else { return }
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.isPulling = false
+                return
+            }
+
+            let sourceAssets = self.fetchMatchingPullAssets(config: config).filter { $0.mediaType == .image }
+            // Index assets by original filename stem (lowercased) & creation date
+            var assetsByName: [String: [PHAsset]] = [:]
+            for asset in sourceAssets {
+                for res in PHAssetResource.assetResources(for: asset) {
+                    let key = (res.originalFilename as NSString).deletingPathExtension.lowercased()
+                    if !key.isEmpty {
+                        assetsByName[key, default: []].append(asset)
+                    }
+                }
+            }
+
+            var upgraded = 0
+            var errors: [String] = []
+            var wasCancelled = false
+            let total = candidates.count
+
+            for (index, item) in candidates.enumerated() {
+                if self.cancelRequested || Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .pullFromPhotos,
+                    currentFilename: "Full-Res: \(item.filename)",
+                    completedCount: index,
+                    totalCount: total
+                )
+
+                let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+                let baseStem = stem.replacingOccurrences(of: #"_\d+$"#, with: "", options: .regularExpression)
+                let matchedAsset: PHAsset? = {
+                    if let byName = assetsByName[stem] ?? assetsByName[baseStem], !byName.isEmpty {
+                        return byName.min { a, b in
+                            let da = abs((a.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+                            let db = abs((b.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+                            return da < db
+                        }
+                    }
+                    return sourceAssets.first { asset in
+                        guard let dt = asset.creationDate else { return false }
+                        return abs(dt.timeIntervalSince(item.captureDate)) <= 3.0
+                    }
+                }()
+
+                guard let matchedAsset else { continue }
+                let bestAsset = config.sourceAlbumIsShared
+                    ? (self.findHigherResolutionLibraryMatch(for: matchedAsset) ?? matchedAsset)
+                    : matchedAsset
+
+                do {
+                    let currentMaxDim = max(item.exif.width ?? 0, item.exif.height ?? 0)
+                    let replaced = try await Self.replaceLowResPhotoInPlace(
+                        at: item.url,
+                        currentMaxDim: currentMaxDim,
+                        from: bestAsset,
+                        preserveDate: item.captureDate
+                    )
+                    if replaced {
+                        upgraded += 1
+                    }
+                } catch is CancellationError {
+                    wasCancelled = true
+                    break
+                } catch {
+                    errors.append("\(item.filename): \(error.localizedDescription)")
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .pullFromPhotos,
+                    currentFilename: "Full-Res: \(item.filename)",
+                    completedCount: index + 1,
+                    totalCount: total
+                )
+            }
+
+            self.isPulling = false
+            self.uploadProgress = nil
+            if upgraded > 0 {
+                ThumbnailService.shared.clearMemoryCaches()
+                tripStore.scanLibrary()
+            }
+            self.lastPullReport = ApplePhotosPullOutcome(
+                downloadedCount: upgraded,
+                wasCancelled: wasCancelled,
+                errors: errors
+            )
         }
     }
 
@@ -635,25 +761,240 @@ final class ApplePhotosService: NSObject {
         return nil
     }
 
+    /// When pulling from a downscaled Shared Album, checks if the user's own main Photos library holds the full-resolution original.
+    private func findHigherResolutionLibraryMatch(for sharedAsset: PHAsset) -> PHAsset? {
+        guard let date = sharedAsset.creationDate else { return nil }
+        let start = date.addingTimeInterval(-2.5)
+        let end = date.addingTimeInterval(2.5)
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
+            sharedAsset.mediaType.rawValue,
+            start as NSDate,
+            end as NSDate
+        )
+        let matches = PHAsset.fetchAssets(with: options)
+        guard matches.count > 0 else { return nil }
+
+        let sharedArea = sharedAsset.pixelWidth * sharedAsset.pixelHeight
+        let sharedAspect = sharedAsset.pixelHeight > 0
+            ? Double(sharedAsset.pixelWidth) / Double(sharedAsset.pixelHeight)
+            : 0
+
+        var bestCandidate: PHAsset?
+        var bestArea = sharedArea
+
+        matches.enumerateObjects { candidate, _, _ in
+            guard candidate.localIdentifier != sharedAsset.localIdentifier else { return }
+            let area = candidate.pixelWidth * candidate.pixelHeight
+            guard area > bestArea else { return }
+            if sharedAspect > 0 && candidate.pixelHeight > 0 {
+                let candAspect = Double(candidate.pixelWidth) / Double(candidate.pixelHeight)
+                guard abs(candAspect - sharedAspect) < 0.08 else { return }
+            }
+            bestArea = area
+            bestCandidate = candidate
+        }
+        return bestCandidate
+    }
+
     private nonisolated static func selectPrimaryResource(for asset: PHAsset) -> PHAssetResource? {
         let resources = PHAssetResource.assetResources(for: asset)
+        let ranked = resources.sorted { lhs, rhs in
+            let lPixels = lhs.pixelWidth * lhs.pixelHeight
+            let rPixels = rhs.pixelWidth * rhs.pixelHeight
+            if lPixels != rPixels { return lPixels > rPixels }
+            let lPrimary = (lhs.type == .fullSizePhoto || lhs.type == .fullSizeVideo) ? 1 : 0
+            let rPrimary = (rhs.type == .fullSizePhoto || rhs.type == .fullSizeVideo) ? 1 : 0
+            return lPrimary > rPrimary
+        }
         switch asset.mediaType {
         case .video:
-            return resources.first { $0.type == .fullSizeVideo }
-                ?? resources.first { $0.type == .video }
-                ?? resources.first
+            return ranked.first { $0.type == .fullSizeVideo }
+                ?? ranked.first { $0.type == .video }
+                ?? ranked.first
         case .image:
-            return resources.first { $0.type == .fullSizePhoto }
-                ?? resources.first { $0.type == .photo }
-                ?? resources.first { $0.type == .alternatePhoto }
-                ?? resources.first
+            return ranked.first { $0.type == .fullSizePhoto }
+                ?? ranked.first { $0.type == .photo }
+                ?? ranked.first { $0.type == .alternatePhoto }
+                ?? ranked.first
         default:
             return nil
         }
     }
 
-    private nonisolated static func exportResourceToTripFolder(
-        resource: PHAssetResource,
+    /// Downloads the highest possible full-resolution photo data via `PHImageManager` (.highQualityFormat + iCloud download)
+    /// so iCloud Shared Albums never silently yield `480×360` cached thumbnails.
+    private nonisolated static func requestHighQualityImageData(for asset: PHAsset) async -> (data: Data, uti: String?)? {
+        await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let options = PHImageRequestOptions()
+            options.version = .current
+            options.deliveryMode = .highQualityFormat
+            options.isNetworkAccessAllowed = true
+            options.isSynchronous = false
+
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, dataUTI, _, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if isDegraded { return }
+
+                let shouldResume = resumed.withLock { already -> Bool in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                guard shouldResume else { return }
+
+                if let data, !data.isEmpty {
+                    continuation.resume(returning: (data, dataUTI))
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func imagePixelDimensions(of data: Data) -> (width: Int, height: Int) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return (0, 0) }
+        let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+        return (w, h)
+    }
+
+    private nonisolated static func imagePixelDimensions(at url: URL) -> (width: Int, height: Int) {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return (0, 0) }
+        let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+        return (w, h)
+    }
+
+    private nonisolated static func replaceLowResPhotoInPlace(
+        at existingURL: URL,
+        currentMaxDim: Int,
+        from asset: PHAsset,
+        preserveDate: Date
+    ) async throws -> Bool {
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MemoryBoxRepair-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        let tempURL = stagingDir.appendingPathComponent(existingURL.lastPathComponent)
+        let downloaded = try await downloadFullResolutionImage(for: asset, fallbackResource: selectPrimaryResource(for: asset), to: tempURL)
+        let newDims = imagePixelDimensions(at: downloaded)
+        let newMaxDim = max(newDims.width, newDims.height)
+
+        guard newMaxDim > currentMaxDim else {
+            return false
+        }
+
+        // If replacing an existing .JPG/.JPEG file in-place with a HEIC/PNG original from the user's main library,
+        // transcode cleanly to JPEG (preserving full EXIF/GPS/Orientation) so file extension and payload always match.
+        var replacementURL = downloaded
+        let existingExt = existingURL.pathExtension.lowercased()
+        let downloadedExt = downloaded.pathExtension.lowercased()
+        if (existingExt == "jpg" || existingExt == "jpeg"),
+           downloadedExt != "jpg" && downloadedExt != "jpeg",
+           let source = CGImageSourceCreateWithURL(downloaded as CFURL, nil)
+        {
+            let transcodedURL = stagingDir.appendingPathComponent("transcoded_\(existingURL.lastPathComponent)")
+            if let dest = CGImageDestinationCreateWithURL(
+                transcodedURL as CFURL,
+                UTType.jpeg.identifier as CFString,
+                1,
+                nil
+            ) {
+                let options: [CFString: Any] = [
+                    kCGImageDestinationLossyCompressionQuality: 0.94
+                ]
+                CGImageDestinationAddImageFromSource(dest, source, 0, options as CFDictionary)
+                if CGImageDestinationFinalize(dest) {
+                    replacementURL = transcodedURL
+                }
+            }
+        }
+
+        _ = try FileManager.default.replaceItemAt(existingURL, withItemAt: replacementURL)
+        try? FileManager.default.setAttributes(
+            [.creationDate: preserveDate, .modificationDate: preserveDate],
+            ofItemAtPath: existingURL.path
+        )
+        return true
+    }
+
+    private nonisolated static func downloadFullResolutionImage(
+        for asset: PHAsset,
+        fallbackResource: PHAssetResource?,
+        to preferredTempURL: URL
+    ) async throws -> URL {
+        // 1. High-quality PHImageManager request (forces full iCloud Shared Album download!)
+        let imageDataResult = await requestHighQualityImageData(for: asset)
+        var bestData: Data?
+        var bestMaxDim = 0
+        var bestExtension: String?
+
+        if let imageDataResult {
+            let dims = imagePixelDimensions(of: imageDataResult.data)
+            bestData = imageDataResult.data
+            bestMaxDim = max(dims.width, dims.height)
+            if let uti = imageDataResult.uti, let type = UTType(uti), let ext = type.preferredFilenameExtension {
+                bestExtension = ext
+            }
+        }
+
+        // 2. Also try PHAssetResource if imageData was missing OR smaller than the asset's reported resolution
+        let reportedMaxDim = max(asset.pixelWidth, asset.pixelHeight)
+        if (bestData == nil || bestMaxDim < min(reportedMaxDim, 1600)), let resource = fallbackResource {
+            let resourceTempURL = preferredTempURL.deletingLastPathComponent()
+                .appendingPathComponent("res_\(UUID().uuidString)_\(resource.originalFilename)")
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            let wroteResource: Bool = await withCheckedContinuation { continuation in
+                PHAssetResourceManager.default().writeData(for: resource, toFile: resourceTempURL, options: options) { error in
+                    continuation.resume(returning: error == nil)
+                }
+            }
+            if wroteResource, let resData = try? Data(contentsOf: resourceTempURL), !resData.isEmpty {
+                let resDims = imagePixelDimensions(of: resData)
+                let resMaxDim = max(resDims.width, resDims.height)
+                if resMaxDim > bestMaxDim || (resMaxDim == bestMaxDim && resData.count > (bestData?.count ?? 0)) {
+                    bestData = resData
+                    bestMaxDim = resMaxDim
+                    let ext = (resource.originalFilename as NSString).pathExtension
+                    if !ext.isEmpty { bestExtension = ext }
+                }
+            }
+            try? FileManager.default.removeItem(at: resourceTempURL)
+        }
+
+        guard let finalData = bestData, !finalData.isEmpty else {
+            throw NSError(
+                domain: "MemoryBox.ApplePhotos",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "Bild konnte nicht in voller Auflösung aus Apple Fotos geladen werden."]
+            )
+        }
+
+        var outputURL = preferredTempURL
+        if let bestExtension,
+           !bestExtension.isEmpty,
+           outputURL.pathExtension.lowercased() != bestExtension.lowercased()
+        {
+            // Keep extension matching actual binary payload (e.g. HEIC vs JPG) when downloading new files
+            let stem = outputURL.deletingPathExtension().lastPathComponent
+            outputURL = outputURL.deletingLastPathComponent().appendingPathComponent("\(stem).\(bestExtension.uppercased())")
+        }
+        try finalData.write(to: outputURL, options: [.atomic])
+        return outputURL
+    }
+
+    private nonisolated static func exportAssetFullResolutionToTripFolder(
+        asset: PHAsset,
+        fallbackResource: PHAssetResource?,
         assetCreationDate: Date?,
         targetFolderURL: URL
     ) async throws -> (relativePath: String, importKey: String) {
@@ -662,24 +1003,43 @@ final class ApplePhotosService: NSObject {
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: stagingDir) }
 
-        let rawFilename = resource.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = rawFilename.isEmpty ? "\(UUID().uuidString).jpg" : rawFilename
-        let tempURL = stagingDir.appendingPathComponent(filename, isDirectory: false)
+        let rawFilename = fallbackResource?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let defaultExt = asset.mediaType == .video ? "MOV" : "JPG"
+        let initialFilename = rawFilename.isEmpty ? "\(UUID().uuidString).\(defaultExt)" : rawFilename
+        let stagedURL: URL
 
-        let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = true
-
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: options) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: ())
+        if asset.mediaType == .image {
+            let preferredTempURL = stagingDir.appendingPathComponent(initialFilename, isDirectory: false)
+            stagedURL = try await downloadFullResolutionImage(
+                for: asset,
+                fallbackResource: fallbackResource,
+                to: preferredTempURL
+            )
+        } else {
+            guard let resource = fallbackResource else {
+                throw NSError(
+                    domain: "MemoryBox.ApplePhotos",
+                    code: 5,
+                    userInfo: [NSLocalizedDescriptionKey: "Keine Video-Ressource in Apple Fotos gefunden."]
+                )
+            }
+            let tempURL = stagingDir.appendingPathComponent(initialFilename, isDirectory: false)
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: options) { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume(returning: ())
+                    }
                 }
             }
+            stagedURL = tempURL
         }
 
-        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let filename = stagedURL.lastPathComponent
+        let attrs = try FileManager.default.attributesOfItem(atPath: stagedURL.path)
         let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         guard fileSize > 0 else {
             throw NSError(
@@ -689,8 +1049,8 @@ final class ApplePhotosService: NSObject {
             )
         }
 
-        let kind = MediaKind.detect(from: filename) ?? (resource.type == .video || resource.type == .fullSizeVideo ? .video : .photo)
-        let meta = await MetadataService.extractMetadata(for: tempURL, kind: kind)
+        let kind = MediaKind.detect(from: filename) ?? (asset.mediaType == .video ? .video : .photo)
+        let meta = await MetadataService.extractMetadata(for: stagedURL, kind: kind)
         let captureDate = assetCreationDate ?? meta.captureDate ?? Date()
         let dayFolderName = DateFormatters.dayKey(from: captureDate)
         let dayFolderURL = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
@@ -704,7 +1064,7 @@ final class ApplePhotosService: NSObject {
                 return destURL.lastPathComponent
             }
 
-            try fm.moveItem(at: tempURL, to: destURL)
+            try fm.moveItem(at: stagedURL, to: destURL)
             try? fm.setAttributes(
                 [.creationDate: captureDate, .modificationDate: captureDate],
                 ofItemAtPath: destURL.path

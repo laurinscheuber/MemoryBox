@@ -249,6 +249,11 @@ final class ThumbnailService: @unchecked Sendable {
         }
     }
 
+    func clearMemoryCaches() {
+        thumbnailCache.removeAllObjects()
+        fullImageCache.removeAllObjects()
+    }
+
     func clearPreviewCache(forDeviceID deviceID: String) {
         let safeDeviceDir = sanitizePathComponent(deviceID)
         let dir = previewCacheRoot.appendingPathComponent(safeDeviceDir, isDirectory: true)

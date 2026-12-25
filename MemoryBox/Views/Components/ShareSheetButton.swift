@@ -216,7 +216,24 @@ struct ApplePhotosSettingsPopover: View {
                 .controlSize(.regular)
                 .disabled(!pullConfig.isConfigured || tripStore.targetFolderURL == nil || applePhotos.isBusy)
 
-                Text("Originale werden nach YYYY-MM-DD/ gespeichert. Bereits über MemoryBox hochgeladene Nikon-/DJI-Fotos werden automatisch übersprungen (keine Duplikate).")
+                let lowResCount = applePhotos.lowResolutionPhotos(in: tripStore).count
+                if lowResCount > 0 {
+                    Button {
+                        applePhotos.repairLowResolutionPhotos(tripStore: tripStore)
+                    } label: {
+                        Label(
+                            "\(lowResCount) Fotos in voller Auflösung neu laden",
+                            systemImage: "sparkles"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .disabled(!pullConfig.isConfigured || tripStore.targetFolderURL == nil || applePhotos.isBusy)
+                    .help("Ersetzt kleine 480-px-Vorschaubilder aus Geteilten Alben durch die volle iCloud-/Original-Auflösung.")
+                }
+
+                Text("Originale werden in voller Auflösung nach YYYY-MM-DD/ geladen (bei Geteilten Alben bevorzugt aus deiner eigenen Mediathek). Bereits hochgeladene Nikon-/DJI-Fotos werden automatisch übersprungen.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
