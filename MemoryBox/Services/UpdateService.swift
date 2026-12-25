@@ -10,6 +10,7 @@ struct AppReleaseInfo: Identifiable, Sendable, Equatable {
     let notes: String
     let htmlURL: URL
     let zipDownloadURL: URL?
+    let dmgDownloadURL: URL?
     let assetSize: Int64?
     let publishedAt: Date?
 }
@@ -90,6 +91,7 @@ final class UpdateService {
     private(set) var state: UpdateState = .idle
     private(set) var availableUpdate: AppReleaseInfo?
     var showingUpdateSheet: Bool = false
+    var onBeforeTerminateForUpdate: (@MainActor () -> Void)?
 
     private var hasCheckedOnLaunch = false
     private var checkTask: Task<Void, Never>?
@@ -155,8 +157,11 @@ final class UpdateService {
     }
 
     func installUpdate(_ release: AppReleaseInfo) {
+        if case .downloading = state { return }
+        if case .installing = state { return }
+
         guard let zipURL = release.zipDownloadURL else {
-            NSWorkspace.shared.open(release.htmlURL)
+            NSWorkspace.shared.open(release.dmgDownloadURL ?? release.htmlURL)
             return
         }
 
@@ -205,26 +210,30 @@ final class UpdateService {
                     return
                 }
 
+                // Stop active sync/backup tasks & flush trip metadata before handing off to detached updater
+                self.onBeforeTerminateForUpdate?()
+
                 try Self.launchSelfReplaceAndRelaunch(
                     extractedAppURL: extractedAppURL,
                     destinationAppURL: destinationAppURL,
                     stagingDir: stagingDir
                 )
 
-                // Dismiss modal sheets first — AppKit blocks NSApplication.terminate(nil) while a sheet is open
+                // Dismiss all sheets and hide all windows immediately so AppKit never blocks quit
                 self.showingUpdateSheet = false
                 for window in NSApplication.shared.windows {
                     for sheet in window.sheets {
                         window.endSheet(sheet)
                     }
+                    window.orderOut(nil)
                 }
                 NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApplication.shared)
                 UserDefaults.standard.synchronize()
 
                 NSApplication.shared.terminate(nil)
-                // Guaranteed exit fallback in case AppKit still defers termination during sheet dismissal
+                // Guaranteed exit fallback so the detached updater always proceeds cleanly
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(450))
+                    try? await Task.sleep(for: .milliseconds(250))
                     exit(0)
                 }
             } catch {
@@ -264,6 +273,11 @@ final class UpdateService {
         } ?? payload.assets.first {
             $0.name.lowercased().hasSuffix(".zip")
         }
+        let dmgAsset = payload.assets.first {
+            $0.name.hasPrefix("MemoryBox-") && $0.name.lowercased().hasSuffix(".dmg")
+        } ?? payload.assets.first {
+            $0.name.lowercased().hasSuffix(".dmg")
+        }
 
         let isoFormatter = ISO8601DateFormatter()
         let publishedDate = payload.publishedAt.flatMap { isoFormatter.date(from: $0) }
@@ -276,6 +290,7 @@ final class UpdateService {
             notes: payload.body ?? "",
             htmlURL: htmlURL,
             zipDownloadURL: zipAsset.flatMap { URL(string: $0.browserDownloadURL) },
+            dmgDownloadURL: dmgAsset.flatMap { URL(string: $0.browserDownloadURL) },
             assetSize: zipAsset?.size,
             publishedAt: publishedDate
         )
@@ -318,24 +333,29 @@ final class UpdateService {
     ) throws {
         let pid = ProcessInfo.processInfo.processIdentifier
         let backupPath = destinationAppURL.path + ".backup-\(UUID().uuidString)"
+        let scriptURL = stagingDir.appendingPathComponent("apply-update.sh")
 
-        // Detached shell script ensures old instance exits cleanly (with SIGTERM/SIGKILL fallback),
-        // atomically swaps the bundle, clears quarantine, and opens a single fresh instance.
+        // Standalone updater script written to disk and detached via `nohup ... </dev/null >/tmp/memorybox-updater.log 2>&1 &`
+        // so terminating the old MemoryBox process can NEVER terminate the updater script.
         let script = """
+        #!/bin/sh
         PID="$1"
         SRC="$2"
         DST="$3"
         BAK="$4"
         STAGE="$5"
 
-        # 1. Wait up to 4s for graceful shutdown
+        echo "=== MemoryBox Updater started at $(date) ==="
+        echo "PID=$PID SRC=$SRC DST=$DST"
+
+        # 1. Wait up to 4s for graceful shutdown of triggering instance
         i=0
         while kill -0 "$PID" 2>/dev/null && [ $i -lt 40 ]; do
           sleep 0.1
           i=$((i + 1))
         done
 
-        # 2. If still running (e.g. sheet deferred quit), terminate cleanly
+        # 2. If still running, send SIGTERM then SIGKILL fallback
         if kill -0 "$PID" 2>/dev/null; then
           kill -TERM "$PID" 2>/dev/null || true
           j=0
@@ -344,33 +364,60 @@ final class UpdateService {
             j=$((j + 1))
           done
         fi
-
-        # 3. Last resort so no ghost old version remains in the Dock
         if kill -0 "$PID" 2>/dev/null; then
           kill -KILL "$PID" 2>/dev/null || true
           sleep 0.2
         fi
 
+        # 3. Also ensure no other ghost instance from the exact same destination bundle lingers
+        BIN="$DST/Contents/MacOS/MemoryBox"
+        for OTHER_PID in $(pgrep -f "$BIN" 2>/dev/null || true); do
+          if [ "$OTHER_PID" != "$$" ]; then
+            kill -TERM "$OTHER_PID" 2>/dev/null || true
+          fi
+        done
+        sleep 0.25
+
+        # 4. Atomically swap the bundle
         if [ -d "$DST" ]; then
-          mv "$DST" "$BAK" || exit 1
+          mv "$DST" "$BAK" || { echo "ERROR: Failed to move existing bundle to backup"; exit 1; }
         fi
 
         if mv "$SRC" "$DST"; then
           rm -rf "$BAK"
           xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true
-          open "$DST"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DST" 2>/dev/null || true
+          sleep 0.25
+          echo "Launching updated app: $DST"
+          open "$DST" || /usr/bin/open -a "$DST"
         else
+          echo "ERROR: Failed to move new bundle into place, restoring backup"
           if [ -d "$BAK" ]; then
             mv "$BAK" "$DST"
           fi
         fi
 
         rm -rf "$STAGE"
+        echo "=== MemoryBox Updater finished at $(date) ==="
         """
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script, "memorybox-updater", "\(pid)", extractedAppURL.path, destinationAppURL.path, backupPath, stagingDir.path]
-        try process.run()
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [
+            "-c",
+            "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" </dev/null >/tmp/memorybox-updater.log 2>&1 &",
+            "memorybox-update-launcher",
+            scriptURL.path,
+            "\(pid)",
+            extractedAppURL.path,
+            destinationAppURL.path,
+            backupPath,
+            stagingDir.path,
+        ]
+        try launcher.run()
+        launcher.waitUntilExit()
     }
 }

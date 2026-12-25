@@ -83,6 +83,7 @@ final class ApplePhotosService: NSObject {
     private(set) var uploadProgress: ApplePhotosSyncProgress?
     var lastUploadReport: ApplePhotosUploadOutcome?
     var lastPullReport: ApplePhotosPullOutcome?
+    var onSilentPullCompleted: (@MainActor (ApplePhotosPullOutcome) -> Void)?
 
     var isBusy: Bool {
         isUploading || isPulling
@@ -94,6 +95,11 @@ final class ApplePhotosService: NSObject {
     private var changeDebounceTask: Task<Void, Never>?
     private var isObservingLibrary = false
     private weak var observedTripStore: TripStore?
+    private var failedPullAssetIDsThisSession = Set<String>()
+    private var lastPullFinishedAt: Date?
+    private var autoSyncPausedUntil: Date?
+    private static let autoSyncCooldownSeconds: TimeInterval = 45
+    private static let postCancelAutoSyncPauseSeconds: TimeInterval = 600
 
     override init() {
         super.init()
@@ -210,6 +216,7 @@ final class ApplePhotosService: NSObject {
 
     func cancelCurrentUpload() {
         cancelRequested = true
+        autoSyncPausedUntil = Date().addingTimeInterval(Self.postCancelAutoSyncPauseSeconds)
         uploadTask?.cancel()
         pullTask?.cancel()
     }
@@ -408,6 +415,21 @@ final class ApplePhotosService: NSObject {
         let config = tripStore.applePhotosPullConfig
         guard config.isConfigured else { return }
 
+        if silent {
+            if let pausedUntil = autoSyncPausedUntil, Date() < pausedUntil {
+                return
+            }
+            if let lastFinished = lastPullFinishedAt,
+               Date().timeIntervalSince(lastFinished) < Self.autoSyncCooldownSeconds
+            {
+                return
+            }
+        } else {
+            // Manual sync explicitly retries previously failed assets and lifts any cancel pause
+            failedPullAssetIDsThisSession.removeAll()
+            autoSyncPausedUntil = nil
+        }
+
         isPulling = true
         cancelRequested = false
 
@@ -428,12 +450,21 @@ final class ApplePhotosService: NSObject {
             }
 
             let allMatching = self.fetchMatchingPullAssets(config: config)
-            let newAssets = allMatching.filter { !tripStore.isKnownApplePhotosAsset(localIdentifier: $0.localIdentifier) }
+            let newAssets = allMatching.filter { asset in
+                if tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier) {
+                    return false
+                }
+                if silent && self.failedPullAssetIDsThisSession.contains(asset.localIdentifier) {
+                    return false
+                }
+                return true
+            }
 
             guard !newAssets.isEmpty else {
                 self.isPulling = false
                 self.uploadProgress = nil
                 self.pendingPullCount = 0
+                self.lastPullFinishedAt = Date()
                 if !silent {
                     self.lastPullReport = ApplePhotosPullOutcome(
                         downloadedCount: 0,
@@ -445,6 +476,7 @@ final class ApplePhotosService: NSObject {
             }
 
             var downloaded = 0
+            var alreadyOnDiskMatched = 0
             var errors: [String] = []
             var wasCancelled = false
             let total = newAssets.count
@@ -461,6 +493,35 @@ final class ApplePhotosService: NSObject {
                 let preferredResource = Self.selectPrimaryResource(for: bestAsset)
                 let fallbackFilename = preferredResource?.originalFilename ?? ""
                 let displayName = fallbackFilename.isEmpty ? "IMG_\(index + 1).JPG" : fallbackFilename
+
+                // Prevent duplicate re-downloads if iCloud Shared Album rotated the asset localIdentifier
+                // while an identical file already exists in the matching YYYY-MM-DD day folder.
+                if let captureDate = bestAsset.creationDate ?? asset.creationDate,
+                   !fallbackFilename.isEmpty,
+                   let existingMatch = Self.findExistingLocalFile(
+                       in: targetFolderURL,
+                       captureDate: captureDate,
+                       originalFilename: fallbackFilename
+                   )
+                {
+                    let coord = bestAsset.location?.coordinate ?? asset.location?.coordinate
+                    let lat: Double? = (coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil
+                    let lon: Double? = (lat != nil) ? coord?.longitude : nil
+                    let importKey = ImportKeyBuilder.makeKey(
+                        filename: existingMatch.filename,
+                        fileSize: existingMatch.fileSize,
+                        captureDate: captureDate
+                    )
+                    tripStore.recordApplePhotosPulled(
+                        assetID: asset.localIdentifier,
+                        relativePath: existingMatch.relativePath,
+                        importKey: importKey,
+                        latitude: lat,
+                        longitude: lon
+                    )
+                    alreadyOnDiskMatched += 1
+                    continue
+                }
 
                 self.uploadProgress = ApplePhotosSyncProgress(
                     direction: .pullFromPhotos,
@@ -486,11 +547,13 @@ final class ApplePhotosService: NSObject {
                         latitude: lat,
                         longitude: lon
                     )
+                    self.failedPullAssetIDsThisSession.remove(asset.localIdentifier)
                     downloaded += 1
                 } catch is CancellationError {
                     wasCancelled = true
                     break
                 } catch {
+                    self.failedPullAssetIDsThisSession.insert(asset.localIdentifier)
                     errors.append("\(displayName): \(error.localizedDescription)")
                 }
 
@@ -504,18 +567,25 @@ final class ApplePhotosService: NSObject {
 
             self.isPulling = false
             self.uploadProgress = nil
+            self.lastPullFinishedAt = Date()
             self.refreshPendingPullCount(tripStore: tripStore)
 
             if downloaded > 0 {
                 tripStore.scanLibrary()
             }
 
-            if !silent || !errors.isEmpty {
-                self.lastPullReport = ApplePhotosPullOutcome(
-                    downloadedCount: downloaded,
-                    wasCancelled: wasCancelled,
-                    errors: errors
-                )
+            let outcome = ApplePhotosPullOutcome(
+                downloadedCount: downloaded,
+                wasCancelled: wasCancelled,
+                errors: errors
+            )
+
+            if !silent {
+                self.lastPullReport = outcome
+            } else if downloaded > 0 {
+                self.onSilentPullCompleted?(outcome)
+            } else if alreadyOnDiskMatched > 0 {
+                // Reconciled rotated iCloud IDs silently with zero user disturbance
             }
         }
     }
@@ -683,17 +753,67 @@ final class ApplePhotosService: NSObject {
     }
 
     private func handlePhotoLibraryDidChange() {
+        // Ignore PhotoKit notifications triggered by our own iCloud downloads or uploads
+        guard !isBusy else { return }
+
         changeDebounceTask?.cancel()
         changeDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, let self else { return }
+            try? await Task.sleep(for: .seconds(4.0))
+            guard !Task.isCancelled, let self, !self.isBusy else { return }
             self.loadAllAlbums()
             guard let tripStore = self.observedTripStore else { return }
             self.refreshPendingPullCount(tripStore: tripStore)
-            if tripStore.applePhotosPullConfig.autoSyncEnabled && self.pendingPullCount > 0 && !self.isBusy {
+
+            guard tripStore.applePhotosPullConfig.autoSyncEnabled,
+                  tripStore.applePhotosPullConfig.isConfigured
+            else { return }
+
+            if let pausedUntil = self.autoSyncPausedUntil, Date() < pausedUntil {
+                return
+            }
+            if let lastFinished = self.lastPullFinishedAt,
+               Date().timeIntervalSince(lastFinished) < Self.autoSyncCooldownSeconds
+            {
+                return
+            }
+
+            let config = tripStore.applePhotosPullConfig
+            let actionableCount = self.fetchMatchingPullAssets(config: config).filter { asset in
+                !tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier)
+                    && !self.failedPullAssetIDsThisSession.contains(asset.localIdentifier)
+            }.count
+
+            if actionableCount > 0 {
                 self.startPullFromApplePhotos(tripStore: tripStore, silent: true)
             }
         }
+    }
+
+    private nonisolated static func findExistingLocalFile(
+        in targetFolderURL: URL,
+        captureDate: Date,
+        originalFilename: String
+    ) -> (relativePath: String, filename: String, fileSize: Int64)? {
+        let dayFolderName = DateFormatters.dayKey(from: captureDate)
+        let dayDir = targetFolderURL.appendingPathComponent(dayFolderName, isDirectory: true)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: dayDir.path) else { return nil }
+
+        let targetLower = originalFilename.lowercased()
+        let targetStem = (originalFilename as NSString).deletingPathExtension.lowercased()
+
+        // Match exact filename first, or same stem (e.g. IMG_0511.HEIC vs IMG_0511.JPG) in the same day folder
+        let matchedName = entries.first { $0.lowercased() == targetLower }
+            ?? entries.first { ($0 as NSString).deletingPathExtension.lowercased() == targetStem }
+
+        guard let matchedName else { return nil }
+        let fullURL = dayDir.appendingPathComponent(matchedName)
+        guard let attrs = try? fm.attributesOfItem(atPath: fullURL.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              size >= 10_000
+        else { return nil }
+
+        return ("\(dayFolderName)/\(matchedName)", matchedName, size)
     }
 
     private func fetchMatchingPullAssets(config: ApplePhotosPullConfig) -> [PHAsset] {
