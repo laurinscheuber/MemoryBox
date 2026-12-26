@@ -99,7 +99,11 @@ struct MemoryBoxApp: App {
                 Button("Bibliothek & Geräte aktualisieren") {
                     tripStore.scanLibrary()
                     deviceMonitor.refreshAll()
-                    applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                    if tripStore.isDirectApplePhotosStreamMode {
+                        applePhotos.refreshCloudStreamItems(tripStore: tripStore)
+                    } else {
+                        applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                    }
                 }
                 .keyboardShortcut("r", modifiers: [.command])
             }

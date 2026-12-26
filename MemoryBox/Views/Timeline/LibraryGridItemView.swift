@@ -27,7 +27,7 @@ struct LibraryGridItemView: View {
     @State private var isHovered: Bool = false
 
     private var displayedThumbnail: NSImage? {
-        thumbnail ?? ThumbnailService.shared.cachedThumbnail(for: item.url, maxPixelSize: 460)
+        thumbnail ?? ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 460)
     }
 
     var body: some View {
@@ -98,29 +98,38 @@ struct LibraryGridItemView: View {
                 }
             }
             Divider()
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            } label: {
-                Label("Im Finder zeigen", systemImage: "folder")
-            }
-            if let onTrash {
-                Divider()
-                Button(role: .destructive) {
-                    onTrash()
+            if item.isCloudStreamed {
+                Button {
+                    let photosURL = URL(fileURLWithPath: "/System/Applications/Photos.app")
+                    NSWorkspace.shared.open(photosURL)
                 } label: {
-                    let label = (isSelected && selectedCount > 1)
-                        ? "\(selectedCount) ausgewählte in Papierkorb legen"
-                        : "In den Papierkorb legen"
-                    Label(label, systemImage: "trash")
+                    Label("In Apple Fotos öffnen", systemImage: "photo.on.rectangle.angled")
+                }
+            } else {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                } label: {
+                    Label("Im Finder zeigen", systemImage: "folder")
+                }
+                if let onTrash {
+                    Divider()
+                    Button(role: .destructive) {
+                        onTrash()
+                    } label: {
+                        let label = (isSelected && selectedCount > 1)
+                            ? "\(selectedCount) ausgewählte in Papierkorb legen"
+                            : "In den Papierkorb legen"
+                        Label(label, systemImage: "trash")
+                    }
                 }
             }
         }
         .task(id: item.id) {
-            if let cached = ThumbnailService.shared.cachedThumbnail(for: item.url, maxPixelSize: 460) {
+            if let cached = ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 460) {
                 thumbnail = cached
                 return
             }
-            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind, maxPixelSize: 460)
+            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 460)
         }
     }
 
@@ -252,6 +261,14 @@ struct LibraryGridItemView: View {
                     .padding(.vertical, 2)
                     .background(theme.accent.opacity(0.92), in: Capsule())
                     .help("Aktives Profil- & Titelbild dieser Reise")
+            }
+            if item.isCloudStreamed {
+                Image(systemName: "icloud")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(4)
+                    .background(.black.opacity(0.52), in: Circle())
+                    .help("Direkt aus Apple Fotos / iCloud gestreamt (0 MB lokal)")
             }
             if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
                 Text(rawBadge)

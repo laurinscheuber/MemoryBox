@@ -118,10 +118,16 @@ struct ContentView: View {
             }
             .onChange(of: tripStore.targetFolderURL) { _, _ in
                 applePhotos.attachTripStore(tripStore)
-                themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+                themeManager.updateActiveTripCover(
+                    tripStore.effectiveCoverImageURL,
+                    applePhotosAssetID: tripStore.effectiveCoverApplePhotosAssetID
+                )
             }
-            .onChange(of: tripStore.effectiveCoverImageURL) { _, newCoverURL in
-                themeManager.updateActiveTripCover(newCoverURL)
+            .onChange(of: tripStore.effectiveCoverKey) { _, _ in
+                themeManager.updateActiveTripCover(
+                    tripStore.effectiveCoverImageURL,
+                    applePhotosAssetID: tripStore.effectiveCoverApplePhotosAssetID
+                )
             }
             .onChange(of: themeManager.showingDesignStudio) { _, shouldOpen in
                 if shouldOpen {
@@ -152,6 +158,7 @@ struct ContentView: View {
                     selection: $selection,
                     tripStore: tripStore,
                     deviceMonitor: deviceMonitor,
+                    applePhotos: applePhotos,
                     updateService: updateService,
                     onOpenSettings: { tab in
                         settingsCoordinator.selectedTab = tab
@@ -293,7 +300,11 @@ struct ContentView: View {
             Button {
                 tripStore.scanLibrary()
                 deviceMonitor.refreshAll()
-                applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                if tripStore.isDirectApplePhotosStreamMode {
+                    applePhotos.refreshCloudStreamItems(tripStore: tripStore)
+                } else {
+                    applePhotos.refreshPendingPullCount(tripStore: tripStore)
+                }
             } label: {
                 Label("Bibliothek & Geräte aktualisieren", systemImage: "arrow.clockwise")
             }
@@ -388,7 +399,10 @@ struct ContentView: View {
         applePhotos.onFavoritesSyncCompleted = { outcome in
             handleFavoritesSyncOutcome(outcome)
         }
-        themeManager.updateActiveTripCover(tripStore.effectiveCoverImageURL)
+        themeManager.updateActiveTripCover(
+            tripStore.effectiveCoverImageURL,
+            applePhotosAssetID: tripStore.effectiveCoverApplePhotosAssetID
+        )
     }
 
     private func handleFavoritesSyncOutcome(_ outcome: ApplePhotosFavoritesSyncOutcome) {

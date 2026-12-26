@@ -5,6 +5,7 @@ struct SidebarView: View {
     @Binding var selection: SidebarDestination?
     let tripStore: TripStore
     let deviceMonitor: DeviceMonitorService
+    let applePhotos: ApplePhotosService
     let updateService: UpdateService
     let onOpenSettings: (MemoryBoxSettingsTab) -> Void
 
@@ -39,7 +40,7 @@ struct SidebarView: View {
         .background(theme.sidebarBackground)
         .navigationSplitViewColumnWidth(min: 238, ideal: 262, max: 320)
         .sheet(isPresented: $showingNewTripSheet) {
-            NewTripSheetView(tripStore: tripStore)
+            NewTripSheetView(tripStore: tripStore, applePhotos: applePhotos)
                 .environment(\.memoryBoxTheme, theme)
                 .tint(theme.accent)
         }
@@ -142,6 +143,7 @@ struct SidebarView: View {
     private func tripRow(_ trip: SavedTrip) -> some View {
         let isActive = tripStore.activeTripID == trip.id
         let avatarURL = isActive ? (tripStore.effectiveCoverImageURL ?? trip.coverImageURL) : trip.coverImageURL
+        let avatarAssetID = isActive ? tripStore.effectiveCoverApplePhotosAssetID : nil
 
         return Button {
             tripStore.selectTrip(trip)
@@ -154,6 +156,7 @@ struct SidebarView: View {
             HStack(spacing: 10) {
                 TripAvatarThumb(
                     imageURL: avatarURL,
+                    applePhotosAssetID: avatarAssetID,
                     tripName: trip.name,
                     accent: theme.accent,
                     secondaryAccent: theme.secondaryAccent,
@@ -466,6 +469,7 @@ struct SidebarView: View {
 
 private struct TripAvatarThumb: View {
     let imageURL: URL?
+    var applePhotosAssetID: String? = nil
     let tripName: String
     let accent: Color
     let secondaryAccent: Color
@@ -476,6 +480,10 @@ private struct TripAvatarThumb: View {
     private var initialLetter: String {
         let trimmed = tripName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.first.map { String($0).uppercased() } ?? "M"
+    }
+
+    private var thumbTaskID: String {
+        "\(applePhotosAssetID ?? "")|\(imageURL?.path ?? "")"
     }
 
     var body: some View {
@@ -504,8 +512,10 @@ private struct TripAvatarThumb: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(isActive ? accent : .white.opacity(0.25), lineWidth: isActive ? 1.8 : 1)
         )
-        .task(id: imageURL) {
-            if let imageURL {
+        .task(id: thumbTaskID) {
+            if let assetID = applePhotosAssetID, !assetID.isEmpty {
+                thumb = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: 256)
+            } else if let imageURL {
                 if let sharp = await ThumbnailService.shared.loadFullPhoto(for: imageURL, maxPixelSize: 256) {
                     thumb = sharp
                 } else {

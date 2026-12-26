@@ -349,8 +349,8 @@ struct LibraryLightboxView: View {
                 .buttonStyle(.plain)
                 .help("Favorit umschalten (F)")
 
-                // Share button (always visible)
-                ShareSheetButton(items: { [item.url] }) {
+                // Share button (always visible — exports cloud-streamed items on demand)
+                ShareSheetButton(mediaItems: { [item] }) {
                     Image(systemName: "square.and.arrow.up")
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
@@ -432,8 +432,13 @@ struct LibraryLightboxView: View {
     }
 
     private func overflowActionsMenu(isCompact: Bool, isMedium: Bool) -> some View {
-        let syncedToPhotos = tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
-        let isCurrentCover = tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
+        let syncedToPhotos = item.isCloudStreamed || tripStore.isSyncedToApplePhotos(relativePath: item.relativePath)
+        let isCurrentCover: Bool = {
+            if let assetID = item.applePhotosAssetID {
+                return tripStore.effectiveCoverApplePhotosAssetID == assetID
+            }
+            return tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
+        }()
 
         return Menu {
             if isMedium {
@@ -496,7 +501,7 @@ struct LibraryLightboxView: View {
                     }
                 }
 
-                if let duration = item.exif.duration, duration > 1.0 {
+                if !item.isCloudStreamed, let duration = item.exif.duration, duration > 1.0 {
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             showingTrimmer.toggle()
@@ -514,20 +519,28 @@ struct LibraryLightboxView: View {
                 Divider()
             }
 
-            Button {
-                applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
-            } label: {
-                Label(
-                    syncedToPhotos ? "Bereits in Apple Fotos ✓" : "In Apple Fotos hochladen",
-                    systemImage: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up"
-                )
-            }
-            .disabled(syncedToPhotos || applePhotos.isUploading)
+            if item.isCloudStreamed {
+                Button {
+                    applePhotos.openApplePhotosApp()
+                } label: {
+                    Label("In Apple Fotos öffnen (iCloud-Stream)", systemImage: "photo.on.rectangle.angled")
+                }
+            } else {
+                Button {
+                    applePhotos.startLibraryUpload(items: [item], tripStore: tripStore)
+                } label: {
+                    Label(
+                        syncedToPhotos ? "Bereits in Apple Fotos ✓" : "In Apple Fotos hochladen",
+                        systemImage: syncedToPhotos ? "checkmark.icloud.fill" : "icloud.and.arrow.up"
+                    )
+                }
+                .disabled(syncedToPhotos || applePhotos.isUploading)
 
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            } label: {
-                Label("Im Finder anzeigen", systemImage: "folder")
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                } label: {
+                    Label("Im Finder anzeigen", systemImage: "folder")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -549,12 +562,53 @@ struct LibraryLightboxView: View {
         let hPad: CGFloat = isCompact ? 10 : 52
         if item.mediaKind == .video {
             VStack(spacing: 0) {
-                VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut, controller: videoController)
-                    .padding(.horizontal, isCompact ? 10 : 62)
-                    .padding(.top, isCompact ? 8 : 16)
-                    .padding(.bottom, showingTrimmer ? 8 : (isCompact ? 10 : 16))
+                ZStack {
+                    if let assetID = item.applePhotosAssetID {
+                        VideoPlayerView(applePhotosAssetID: assetID, applyDLogMLut: applyDLogMLut, controller: videoController)
+                            .padding(.horizontal, isCompact ? 10 : 62)
+                            .padding(.top, isCompact ? 8 : 16)
+                            .padding(.bottom, isCompact ? 10 : 16)
+                    } else {
+                        VideoPlayerView(url: item.url, applyDLogMLut: applyDLogMLut, controller: videoController)
+                            .padding(.horizontal, isCompact ? 10 : 62)
+                            .padding(.top, isCompact ? 8 : 16)
+                            .padding(.bottom, showingTrimmer ? 8 : (isCompact ? 10 : 16))
+                    }
 
-                if showingTrimmer, let totalDuration = item.exif.duration, totalDuration > 1.0 {
+                    if videoController.isLoadingFromCloud {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.large)
+                                .colorScheme(.dark)
+                            if let p = videoController.cloudLoadProgress, p > 0 {
+                                Text("Streame Video aus iCloud (\(Int(p * 100)) %)…")
+                                    .font(.subheadline.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            } else {
+                                Text("Lade Video-Stream aus Apple Fotos / iCloud…")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .padding(18)
+                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else if let err = videoController.loadErrorMessage {
+                        VStack(spacing: 8) {
+                            Image(systemName: "icloud.slash")
+                                .font(.title)
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.9))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 340)
+                        }
+                        .padding(18)
+                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+
+                if !item.isCloudStreamed, showingTrimmer, let totalDuration = item.exif.duration, totalDuration > 1.0 {
                     videoTrimBar(totalDuration: totalDuration)
                 }
             }
@@ -1131,15 +1185,27 @@ struct LibraryLightboxView: View {
         editDraft = tripStore.editState(for: item.relativePath)
 
         guard item.mediaKind == .photo else { return }
-        if let thumb = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: .photo) {
+        if let thumb = await ThumbnailService.shared.loadThumbnail(for: item) {
             rawFullImage = thumb
             rerenderEditedPreview()
+        }
+
+        if item.isCloudStreamed {
+            isLoadingPhoto = true
+            let highRes = await ThumbnailService.shared.loadFullPhoto(for: item)
+            guard !Task.isCancelled else { return }
+            isLoadingPhoto = false
+            if let highRes {
+                rawFullImage = highRes
+                rerenderEditedPreview()
+            }
+            return
         }
 
         async let metricsTask = QualityAnalysisService.shared.analyzePhoto(at: item.url)
 
         isLoadingPhoto = true
-        let highRes = await ThumbnailService.shared.loadFullPhoto(for: item.url)
+        let highRes = await ThumbnailService.shared.loadFullPhoto(for: item)
         let metrics = await metricsTask
         guard !Task.isCancelled else { return }
         isLoadingPhoto = false

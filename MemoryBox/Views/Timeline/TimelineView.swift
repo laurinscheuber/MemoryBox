@@ -68,50 +68,7 @@ struct TimelineView: View {
     }
 
     var body: some View {
-        mainZStack
-            .task(id: tripStore.effectiveCoverImageURL) {
-                await loadHeroCoverImage()
-            }
-            .onAppear {
-                refreshFilteredGroups()
-                DispatchQueue.main.async {
-                    KeyboardFocusHelper.resignTextFocus()
-                }
-            }
-            .onChange(of: lightboxItemID) { _, newValue in
-                if newValue != nil {
-                    KeyboardFocusHelper.resignTextFocus()
-                }
-            }
-            .onChange(of: searchFocusToken) { _, _ in
-                lightboxItemID = nil
-                isSearchFieldFocused = true
-            }
-            .onChange(of: filterRefreshKey) { _, _ in
-                refreshFilteredGroups()
-            }
-            .onChange(of: favoritesOnlyMode) { _, _ in
-                lightboxItemID = nil
-            }
-            .onChange(of: tripStore.targetFolderURL) { _, _ in
-                resetTripViewState()
-            }
-            .animation(.spring(duration: 0.22, bounce: 0.12), value: isSelectionMode || selectedItemIDs.count >= 2)
-            .onKeyboardCommand(enabled: tripStore.targetFolderURL != nil) { command in
-                if lightboxItemID != nil {
-                    return handleLightboxKeyCommand(command)
-                }
-                return handleGridKeyCommand(command)
-            }
-            .onChange(of: applePhotos.lastUploadReport?.id) { _, _ in
-                handleCompletedUploadToast()
-            }
-            .onChange(of: applePhotos.lastPullReport?.id) { _, _ in
-                handleCompletedPullToast()
-            }
-            .onChange(of: dateCorrectionService.lastReport?.id) { _, _ in
-                handleCompletedDateCorrectionToast()
-            }
+        timelineWithEvents
             .alert(
                 applePhotosReportTitle(applePhotos.lastUploadReport),
                 isPresented: Binding(
@@ -143,6 +100,20 @@ struct TimelineView: View {
                 }
             } message: { report in
                 Text(pullReportMessage(report))
+            }
+            .alert(
+                conversionReportTitle(applePhotos.lastConversionReport),
+                isPresented: Binding(
+                    get: { !(applePhotos.lastConversionReport?.errors.isEmpty ?? true) },
+                    set: { if !$0 { applePhotos.lastConversionReport = nil } }
+                ),
+                presenting: applePhotos.lastConversionReport
+            ) { _ in
+                Button("OK", role: .cancel) {
+                    applePhotos.lastConversionReport = nil
+                }
+            } message: { report in
+                Text(conversionReportMessage(report))
             }
             .sheet(item: $bulkDateRequest) { request in
                 BulkDateEditSheetView(
@@ -184,6 +155,56 @@ struct TimelineView: View {
                 }
             } message: {
                 Text("Die Dateien werden lokal aus dem Reiseordner in den macOS-Papierkorb verschoben und können dort bei Bedarf wiederhergestellt werden.")
+            }
+    }
+
+    private var timelineWithEvents: some View {
+        mainZStack
+            .task(id: tripStore.effectiveCoverKey) {
+                await loadHeroCoverImage()
+            }
+            .onAppear {
+                refreshFilteredGroups()
+                DispatchQueue.main.async {
+                    KeyboardFocusHelper.resignTextFocus()
+                }
+            }
+            .onChange(of: lightboxItemID) { _, newValue in
+                if newValue != nil {
+                    KeyboardFocusHelper.resignTextFocus()
+                }
+            }
+            .onChange(of: searchFocusToken) { _, _ in
+                lightboxItemID = nil
+                isSearchFieldFocused = true
+            }
+            .onChange(of: filterRefreshKey) { _, _ in
+                refreshFilteredGroups()
+            }
+            .onChange(of: favoritesOnlyMode) { _, _ in
+                lightboxItemID = nil
+            }
+            .onChange(of: tripStore.targetFolderURL) { _, _ in
+                resetTripViewState()
+            }
+            .animation(.spring(duration: 0.22, bounce: 0.12), value: isSelectionMode || selectedItemIDs.count >= 2)
+            .onKeyboardCommand(enabled: tripStore.targetFolderURL != nil) { command in
+                if lightboxItemID != nil {
+                    return handleLightboxKeyCommand(command)
+                }
+                return handleGridKeyCommand(command)
+            }
+            .onChange(of: applePhotos.lastUploadReport?.id) { _, _ in
+                handleCompletedUploadToast()
+            }
+            .onChange(of: applePhotos.lastPullReport?.id) { _, _ in
+                handleCompletedPullToast()
+            }
+            .onChange(of: applePhotos.lastConversionReport?.id) { _, _ in
+                handleCompletedConversionToast()
+            }
+            .onChange(of: dateCorrectionService.lastReport?.id) { _, _ in
+                handleCompletedDateCorrectionToast()
             }
     }
 
@@ -329,6 +350,60 @@ struct TimelineView: View {
         dateCorrectionService.lastReport = nil
     }
 
+    private func handleCompletedConversionToast() {
+        guard let report = applePhotos.lastConversionReport, report.errors.isEmpty else { return }
+        let msg: String
+        if report.wasCancelled {
+            msg = "Umwandlung abgebrochen"
+        } else {
+            switch report.direction {
+            case .localToCloudStream:
+                if report.freedLocalCount > 0 {
+                    let freedText = MediaKind.formatFileSize(report.freedBytes)
+                    msg = "\(freedText) lokal freigegeben · \(report.processedCount) Medien streamen aus Apple Fotos"
+                } else {
+                    msg = "\(report.processedCount) Medien mit Apple Fotos verknüpft (iCloud-Stream)"
+                }
+            case .cloudStreamToLocal:
+                msg = "\(report.processedCount) Medien als lokales Offline-Archiv geladen"
+            }
+        }
+        toastManager.show(
+            msg,
+            icon: report.direction == .localToCloudStream ? "icloud.fill" : "internaldrive.fill",
+            style: report.wasCancelled ? .info : .success
+        )
+        applePhotos.lastConversionReport = nil
+    }
+
+    private func conversionReportTitle(_ report: ApplePhotosConversionOutcome?) -> String {
+        guard let report else { return "Speicherort umgewandelt" }
+        switch report.direction {
+        case .localToCloudStream:
+            return "Auslagerung nach Apple Fotos mit Hinweisen"
+        case .cloudStreamToLocal:
+            return "Lokaler Download mit Hinweisen"
+        }
+    }
+
+    private func conversionReportMessage(_ report: ApplePhotosConversionOutcome) -> String {
+        var lines: [String] = []
+        switch report.direction {
+        case .localToCloudStream:
+            lines.append("Verifiziert in Apple Fotos: \(report.processedCount) Medien (davon \(report.uploadedCount) neu hochgeladen).")
+            if report.freedLocalCount > 0 {
+                lines.append("Lokale Kopien sicher in Papierkorb verschoben: \(report.freedLocalCount) (\(MediaKind.formatFileSize(report.freedBytes)) freigegeben).")
+            }
+        case .cloudStreamToLocal:
+            lines.append("Lokal in voller Auflösung gespeichert: \(report.processedCount) Medien.")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: - Onboarding (No Folder Selected)
 
     private var onboardingView: some View {
@@ -452,6 +527,9 @@ struct TimelineView: View {
                         heroStatPill(icon: "photo", text: "\(totalPhotos) Fotos")
                         if totalVideos > 0 {
                             heroStatPill(icon: "video", text: "\(totalVideos) Videos")
+                        }
+                        if tripStore.isDirectApplePhotosStreamMode {
+                            heroStatPill(icon: "icloud", text: "iCloud-Stream")
                         }
                         if !isCompact && mappedStops > 0 {
                             heroStatPill(icon: "map", text: "\(mappedStops) Orte")
@@ -668,15 +746,16 @@ struct TimelineView: View {
         Button {
             showingApplePhotosPopover.toggle()
         } label: {
+            let isStream = tripStore.isDirectApplePhotosStreamMode
             let unsynced = tripStore.unsyncedApplePhotosTotalCount
             let pendingPull = applePhotos.pendingPullCount
             let lowRes = applePhotos.lowResolutionPhotos(in: tripStore).count
-            let badgeCount = pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced)
+            let badgeCount = isStream ? 0 : (pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced))
             HStack(spacing: 5) {
-                Image(systemName: pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud"))
-                    .foregroundStyle(lowRes > 0 ? Color.orange : (badgeCount > 0 ? theme.accent : Color.green))
+                Image(systemName: isStream ? "icloud.fill" : (pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud")))
+                    .foregroundStyle(isStream ? theme.accent : (lowRes > 0 ? Color.orange : (badgeCount > 0 ? theme.accent : Color.green)))
                 if !isCompact {
-                    Text("Apple Fotos")
+                    Text(isStream ? "iCloud-Stream" : "Apple Fotos")
                 }
                 if badgeCount > 0 {
                     Text("\(badgeCount)")
@@ -984,6 +1063,14 @@ struct TimelineView: View {
     }
 
     private func loadHeroCoverImage() async {
+        if let assetID = tripStore.effectiveCoverApplePhotosAssetID, !assetID.isEmpty {
+            if let sharp = await ThumbnailService.shared.loadPhotoKitFullPhoto(assetID: assetID, maxPixelSize: 2400) {
+                heroCoverImage = sharp
+            } else {
+                heroCoverImage = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: 1200)
+            }
+            return
+        }
         guard let url = tripStore.effectiveCoverImageURL else {
             heroCoverImage = nil
             return
@@ -1048,7 +1135,7 @@ struct TimelineView: View {
             .disabled(chosen.isEmpty || dateCorrectionService.isRunning)
             .help("Datum & Uhrzeit für Auswahl korrigieren")
 
-            ShareSheetButton(items: { chosen.map(\.url) }, disabled: chosen.isEmpty) {
+            ShareSheetButton(mediaItems: { chosen }, disabled: chosen.isEmpty) {
                 if isCompact {
                     Image(systemName: "square.and.arrow.up")
                 } else {
@@ -1382,8 +1469,18 @@ struct TimelineView: View {
             return true
 
         case .deleteSelection:
-            let targets = activeGridTargetItems
-            guard !targets.isEmpty else { return false }
+            let targets = activeGridTargetItems.filter { !$0.isCloudStreamed }
+            if targets.isEmpty {
+                if !activeGridTargetItems.isEmpty {
+                    toastManager.show(
+                        "Direkt gestreamte Medien werden in Apple Fotos verwaltet",
+                        icon: "icloud",
+                        style: .info
+                    )
+                    return true
+                }
+                return false
+            }
             pendingTrashItems = targets
             return true
 
@@ -1531,6 +1628,14 @@ struct TimelineView: View {
             return true
         case .deleteSelection:
             if let current = lightboxItem {
+                if current.isCloudStreamed {
+                    toastManager.show(
+                        "Direkt gestreamte Medien werden in Apple Fotos verwaltet",
+                        icon: "icloud",
+                        style: .info
+                    )
+                    return true
+                }
                 pendingTrashItems = [current]
                 return true
             }

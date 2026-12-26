@@ -3,23 +3,50 @@ import SwiftUI
 
 struct NewTripSheetView: View {
     let tripStore: TripStore
+    let applePhotos: ApplePhotosService
     @Environment(\.dismiss) private var dismiss
 
+    private enum InitialTripSource: String, CaseIterable, Identifiable {
+        case localFolder
+        case applePhotosStream
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .localFolder: return "Lokal im Ordner"
+            case .applePhotosStream: return "Direkt aus Apple Fotos (spart Speicher)"
+            }
+        }
+    }
+
+    @State private var sourceMode: InitialTripSource = .localFolder
     @State private var tripName: String = ""
     @State private var parentFolderURL: URL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
         ?? FileManager.default.homeDirectoryForCurrentUser
+    @State private var selectedAlbumID: String = ""
+    @State private var useDateRange: Bool = false
+    @State private var startDate: Date = Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date()
+    @State private var endDate: Date = Date()
     @State private var errorMessage: String?
+
+    private var canCreate: Bool {
+        guard !tripName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if sourceMode == .applePhotosStream && !useDateRange {
+            return !selectedAlbumID.isEmpty
+        }
+        return true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: "suitcase.rolling.fill")
+                Image(systemName: sourceMode == .applePhotosStream ? "icloud.fill" : "suitcase.rolling.fill")
                     .font(.title)
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Neue Ferien-Ablage")
                         .font(.title3.weight(.semibold))
-                    Text("Lege einen eigenen Reiseordner an oder füge einen bestehenden hinzu.")
+                    Text("Wähle zwischen lokalem Kamera-Ordner oder speichersparendem Apple-Fotos-Direktstream.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -28,15 +55,93 @@ struct NewTripSheetView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
+                Text("Medienquelle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Medienquelle", selection: $sourceMode) {
+                    ForEach(InitialTripSource.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            if sourceMode == .applePhotosStream {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !applePhotos.isAuthorized {
+                        HStack {
+                            Text("Apple-Fotos-Zugriff erforderlich")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("Erlauben") {
+                                Task { _ = await applePhotos.requestAccessIfNeeded() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    } else {
+                        Picker("Auswahlart", selection: $useDateRange) {
+                            Text("Album / Geteiltes Album").tag(false)
+                            Text("Datumsbereich (Mediathek)").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        if !useDateRange {
+                            Picker("Apple-Fotos-Album", selection: $selectedAlbumID) {
+                                Text("Album wählen…").tag("")
+                                if !applePhotos.sharedAlbumOptions.isEmpty {
+                                    Section("Geteilte Alben") {
+                                        ForEach(applePhotos.sharedAlbumOptions) { album in
+                                            Label(album.title, systemImage: "person.2.fill").tag(album.id)
+                                        }
+                                    }
+                                }
+                                if !applePhotos.regularAlbumOptions.isEmpty {
+                                    Section("Eigene Alben") {
+                                        ForEach(applePhotos.regularAlbumOptions) { album in
+                                            Text(album.title).tag(album.id)
+                                        }
+                                    }
+                                }
+                            }
+                            .labelsHidden()
+                            .onChange(of: selectedAlbumID) { _, newID in
+                                guard tripName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                                if let match = (applePhotos.sharedAlbumOptions + applePhotos.regularAlbumOptions).first(where: { $0.id == newID }) {
+                                    tripName = match.title
+                                }
+                            }
+                        } else {
+                            HStack(spacing: 12) {
+                                DatePicker("Von", selection: $startDate, displayedComponents: .date)
+                                DatePicker("Bis", selection: $endDate, displayedComponents: .date)
+                            }
+                            .font(.caption)
+                        }
+                    }
+
+                    Text("Fotos & Videos bleiben in Apple Fotos / iCloud (~0 MB lokal). Im Reiseordner wird nur die winzige trip-data.json für Orte, Notizen & Sterne gespeichert.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Name der Reise")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField("z. B. Südafrika 2026, Japan 2027…", text: $tripName)
+                TextField("z. B. Ägypten Tauchferien, Südafrika 2026…", text: $tripName)
                     .textFieldStyle(.roundedBorder)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Speicherort (Überordner)")
+                Text(sourceMode == .applePhotosStream ? "Ordner für Reisetagebuch-Metadaten (trip-data.json)" : "Speicherort (Überordner)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -87,11 +192,17 @@ struct NewTripSheetView: View {
                     createTrip()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(tripName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canCreate)
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 500)
+        .onAppear {
+            applePhotos.refreshAuthorizationStatus()
+            if applePhotos.isAuthorized {
+                applePhotos.loadAllAlbums()
+            }
+        }
     }
 
     private func pickParentFolder() {
@@ -107,8 +218,42 @@ struct NewTripSheetView: View {
     }
 
     private func createTrip() {
+        var initialConfig: ApplePhotosPullConfig?
+        if sourceMode == .applePhotosStream {
+            if useDateRange {
+                initialConfig = ApplePhotosPullConfig(
+                    mode: .dateRange,
+                    storageMode: .streamDirect,
+                    startDate: startDate,
+                    endDate: endDate,
+                    autoSyncEnabled: true
+                )
+            } else if let shared = applePhotos.sharedAlbumOptions.first(where: { $0.id == selectedAlbumID }) {
+                initialConfig = ApplePhotosPullConfig(
+                    mode: .album,
+                    storageMode: .streamDirect,
+                    sourceAlbumIdentifier: shared.id,
+                    sourceAlbumTitle: shared.title,
+                    sourceAlbumIsShared: true,
+                    autoSyncEnabled: true
+                )
+            } else if let regular = applePhotos.regularAlbumOptions.first(where: { $0.id == selectedAlbumID }) {
+                initialConfig = ApplePhotosPullConfig(
+                    mode: .album,
+                    storageMode: .streamDirect,
+                    sourceAlbumIdentifier: regular.id,
+                    sourceAlbumTitle: regular.title,
+                    sourceAlbumIsShared: false,
+                    autoSyncEnabled: true
+                )
+            }
+        }
+
         do {
-            try tripStore.createNewTrip(name: tripName, in: parentFolderURL)
+            try tripStore.createNewTrip(name: tripName, in: parentFolderURL, initialPullConfig: initialConfig)
+            if initialConfig != nil {
+                applePhotos.attachTripStore(tripStore)
+            }
             dismiss()
         } catch {
             errorMessage = "Ordner konnte nicht erstellt werden: \(error.localizedDescription)"

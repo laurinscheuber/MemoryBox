@@ -41,11 +41,15 @@ struct ApplePhotosSyncProgress: Sendable, Equatable {
     enum Direction: Sendable {
         case uploadToPhotos
         case pullFromPhotos
+        case convertToCloudStream
+        case convertToLocalArchive
 
         var title: String {
             switch self {
             case .uploadToPhotos: return "Importiere in Apple Fotos"
             case .pullFromPhotos: return "Synchronisiere aus Apple Fotos"
+            case .convertToCloudStream: return "Lagere nach Apple Fotos aus"
+            case .convertToLocalArchive: return "Lade Reise lokal herunter"
             }
         }
     }
@@ -86,6 +90,28 @@ struct ApplePhotosFavoritesSyncOutcome: Identifiable, Sendable {
     let errorMessage: String?
 }
 
+enum LocalToPhotosTarget: Sendable, Equatable {
+    case existingAlbum(id: String, title: String, isShared: Bool)
+    case newAlbum(title: String)
+}
+
+struct ApplePhotosConversionOutcome: Identifiable, Sendable {
+    enum Direction: Sendable {
+        case localToCloudStream
+        case cloudStreamToLocal
+    }
+
+    let id = UUID()
+    let direction: Direction
+    let processedCount: Int
+    let uploadedCount: Int
+    let freedLocalCount: Int
+    let freedBytes: Int64
+    let albumTitle: String?
+    let wasCancelled: Bool
+    let errors: [String]
+}
+
 private struct PreparedPhotoAsset: Sendable {
     let displayFilename: String
     let mediaKind: MediaKind
@@ -107,9 +133,11 @@ final class ApplePhotosService: NSObject {
     private(set) var isUploading: Bool = false
     private(set) var isPulling: Bool = false
     private(set) var isSyncingFavorites: Bool = false
+    private(set) var isLoadingCloudStream: Bool = false
     private(set) var uploadProgress: ApplePhotosSyncProgress?
     var lastUploadReport: ApplePhotosUploadOutcome?
     var lastPullReport: ApplePhotosPullOutcome?
+    var lastConversionReport: ApplePhotosConversionOutcome?
     var onSilentPullCompleted: (@MainActor (ApplePhotosPullOutcome) -> Void)?
     var onFavoritesSyncCompleted: (@MainActor (ApplePhotosFavoritesSyncOutcome) -> Void)?
 
@@ -157,9 +185,492 @@ final class ApplePhotosService: NSObject {
         observedTripStore = tripStore
         refreshAuthorizationStatus()
         registerObserverIfPossible()
+        let config = tripStore.applePhotosPullConfig
+        if config.isConfigured && config.storageMode == .streamDirect {
+            pendingPullCount = 0
+            if isAuthorized {
+                refreshCloudStreamItems(tripStore: tripStore)
+            } else {
+                tripStore.setCloudStreamItems([])
+            }
+            return
+        }
+
+        tripStore.setCloudStreamItems([])
         refreshPendingPullCount(tripStore: tripStore)
-        if tripStore.applePhotosPullConfig.autoSyncEnabled && tripStore.applePhotosPullConfig.isConfigured && isAuthorized {
+        if config.autoSyncEnabled && config.isConfigured && isAuthorized {
             startPullFromApplePhotos(tripStore: tripStore, silent: true)
+        }
+    }
+
+    /// Loads lightweight PhotoKit cloud-stream items directly from the configured Apple Photos album/date-range
+    /// with 0 MB local disk copies.
+    func refreshCloudStreamItems(tripStore: TripStore) {
+        let config = tripStore.applePhotosPullConfig
+        guard isAuthorized, config.isConfigured, config.storageMode == .streamDirect else {
+            tripStore.setCloudStreamItems([])
+            isLoadingCloudStream = false
+            return
+        }
+
+        isLoadingCloudStream = true
+        let assets = fetchMatchingPullAssets(config: config)
+        var cloudItems: [LibraryMediaItem] = []
+        cloudItems.reserveCapacity(assets.count)
+
+        let defaultCameraLabel = config.sourceAlbumIsShared ? "Apple Fotos (Geteilt)" : "Apple Fotos"
+
+        for (index, rawAsset) in assets.enumerated() {
+            let resolvedAsset = config.sourceAlbumIsShared
+                ? (findHigherResolutionLibraryMatch(for: rawAsset) ?? rawAsset)
+                : rawAsset
+
+            let assetID = resolvedAsset.localIdentifier
+            let relativePath = "photos://\(assetID)"
+            let meta = tripStore.itemMetadata(for: relativePath)
+            let mediaKind: MediaKind = resolvedAsset.mediaType == .video ? .video : .photo
+
+            let primaryResource = Self.selectPrimaryResource(for: resolvedAsset)
+            let rawName = primaryResource?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fallbackExt = mediaKind == .video ? "MOV" : "JPG"
+            let filename = rawName.isEmpty ? "IMG_\(index + 1).\(fallbackExt)" : rawName
+
+            let captureDate = meta.customCaptureDate
+                ?? resolvedAsset.creationDate
+                ?? rawAsset.creationDate
+                ?? Date()
+            let dayKey = DateFormatters.dayKey(from: captureDate)
+
+            let coord = resolvedAsset.location?.coordinate ?? rawAsset.location?.coordinate
+            let exifLat = meta.customLatitude ?? ((coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil)
+            let exifLon = meta.customLongitude ?? (exifLat != nil ? coord?.longitude : nil)
+
+            let exif = MediaExifInfo(
+                captureDate: captureDate,
+                cameraMake: nil,
+                cameraModel: nil,
+                displayCameraName: defaultCameraLabel,
+                lensModel: nil,
+                focalLength: nil,
+                aperture: nil,
+                shutterSpeed: nil,
+                iso: nil,
+                width: resolvedAsset.pixelWidth > 0 ? resolvedAsset.pixelWidth : nil,
+                height: resolvedAsset.pixelHeight > 0 ? resolvedAsset.pixelHeight : nil,
+                duration: mediaKind == .video && resolvedAsset.duration > 0 ? resolvedAsset.duration : nil,
+                latitude: exifLat,
+                longitude: exifLon
+            )
+
+            let placeholderURL = URL(string: "memorybox-photos://asset/\(assetID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? UUID().uuidString)")
+                ?? URL(fileURLWithPath: "/\(filename)")
+
+            if (resolvedAsset.isFavorite || rawAsset.isFavorite) && tripStore.syncFavoritesWithApplePhotos && !meta.isFavorite {
+                tripStore.applyImportedFavoriteFromApplePhotos(for: relativePath)
+            }
+
+            cloudItems.append(
+                LibraryMediaItem(
+                    id: relativePath,
+                    relativePath: relativePath,
+                    url: placeholderURL,
+                    filename: filename,
+                    fileSize: 0,
+                    mediaKind: mediaKind,
+                    isRaw: MediaKind.isRawPhoto(filename: filename),
+                    captureDate: captureDate,
+                    dayKey: dayKey,
+                    exif: exif,
+                    applePhotosAssetID: assetID
+                )
+            )
+        }
+
+        tripStore.setCloudStreamItems(cloudItems)
+        isLoadingCloudStream = false
+    }
+
+    // MARK: - Bidirectional Conversion: Local Trip <-> Apple Photos Cloud Stream
+
+    /// Converts a trip with local files into a storage-saving Apple Photos Direct-Stream trip:
+    /// 1. Ensures every local file exists in Apple Photos (reusing existing matches or uploading missing files into the target album).
+    /// 2. Verifies each PHAsset exists in Apple Photos before touching any local file.
+    /// 3. Migrates all MemoryBox metadata (favorites, ratings, notes, edits, cover) to `photos://<assetID>`.
+    /// 4. Optionally moves verified local copies safely into the macOS Trash to free SSD storage, and switches the trip to `.streamDirect`.
+    func convertLocalTripToApplePhotosStream(
+        tripStore: TripStore,
+        target: LocalToPhotosTarget,
+        freeLocalSpaceAfterVerify: Bool
+    ) {
+        guard !isBusy else { return }
+        let localItems = tripStore.localLibraryItems
+        isUploading = true
+        cancelRequested = false
+
+        uploadTask = Task { [weak self] in
+            guard let self else { return }
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.isUploading = false
+                self.lastConversionReport = ApplePhotosConversionOutcome(
+                    direction: .localToCloudStream,
+                    processedCount: 0,
+                    uploadedCount: 0,
+                    freedLocalCount: 0,
+                    freedBytes: 0,
+                    albumTitle: nil,
+                    wasCancelled: false,
+                    errors: ["Kein Zugriff auf Apple Fotos. Bitte erlaube den Zugriff unter Systemeinstellungen → Datenschutz & Sicherheit → Fotos."]
+                )
+                return
+            }
+
+            var errors: [String] = []
+            let resolvedAlbumID: String?
+            let resolvedAlbumTitle: String
+            let resolvedIsShared: Bool
+
+            switch target {
+            case .existingAlbum(let id, let title, let isShared):
+                resolvedAlbumID = id
+                resolvedAlbumTitle = title
+                resolvedIsShared = isShared
+            case .newAlbum(let rawTitle):
+                let cleaned = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalTitle = cleaned.isEmpty ? tripStore.targetFolderName : cleaned
+                do {
+                    resolvedAlbumID = try await self.findOrCreateRegularAlbum(named: finalTitle)
+                    self.loadAllAlbums()
+                } catch {
+                    self.isUploading = false
+                    self.lastConversionReport = ApplePhotosConversionOutcome(
+                        direction: .localToCloudStream,
+                        processedCount: 0,
+                        uploadedCount: 0,
+                        freedLocalCount: 0,
+                        freedBytes: 0,
+                        albumTitle: finalTitle,
+                        wasCancelled: false,
+                        errors: ["Album «\(finalTitle)» konnte nicht erstellt werden: \(error.localizedDescription)"]
+                    )
+                    return
+                }
+                resolvedAlbumTitle = finalTitle
+                resolvedIsShared = false
+            }
+
+            // Index assets already inside the target album (if existing) so we never re-upload duplicates
+            var albumAssetIDs = Set<String>()
+            var albumAssetsByDay: [String: [PHAsset]] = [:]
+            if let resolvedAlbumID,
+               let col = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [resolvedAlbumID], options: nil).firstObject
+            {
+                let res = PHAsset.fetchAssets(in: col, options: nil)
+                res.enumerateObjects { asset, _, _ in
+                    albumAssetIDs.insert(asset.localIdentifier)
+                    if let dt = asset.creationDate {
+                        albumAssetsByDay[DateFormatters.dayKey(from: dt), default: []].append(asset)
+                    }
+                }
+            }
+
+            var uploadedCount = 0
+            var verifiedPairs: [(localItem: LibraryMediaItem, verifiedAssetID: String)] = []
+            var wasCancelled = false
+            let total = localItems.count
+
+            for (index, item) in localItems.enumerated() {
+                if self.cancelRequested || Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .convertToCloudStream,
+                    currentFilename: item.filename,
+                    completedCount: index,
+                    totalCount: max(1, total)
+                )
+
+                // 1. Check if this local file is already matched in Apple Photos (either target album or personal library)
+                let storedID = tripStore.itemMetadata(for: item.relativePath).applePhotosAssetID
+                var matchedAsset: PHAsset? = nil
+
+                if let storedID, !storedID.isEmpty,
+                   let direct = PHAsset.fetchAssets(withLocalIdentifiers: [storedID], options: nil).firstObject
+                {
+                    matchedAsset = direct
+                }
+
+                if matchedAsset == nil {
+                    let targetMediaType: PHAssetMediaType = item.mediaKind == .video ? .video : .image
+                    let albumDayMatches = (albumAssetsByDay[item.dayKey] ?? []).filter { cand in
+                        guard cand.mediaType == targetMediaType, let dt = cand.creationDate else { return false }
+                        return abs(dt.timeIntervalSince(item.captureDate)) <= 3.0
+                    }
+                    if let hit = self.pickBestMatchingAsset(candidates: albumDayMatches, for: item) {
+                        matchedAsset = hit
+                    } else if let personalHit = self.resolveModifiableLibraryAsset(for: item, storedAssetID: nil) {
+                        matchedAsset = personalHit
+                    }
+                }
+
+                if let matchedAsset {
+                    // If converting to a regular album and the personal-library asset isn't in that album yet, add it!
+                    if !resolvedIsShared,
+                       let resolvedAlbumID,
+                       !albumAssetIDs.contains(matchedAsset.localIdentifier),
+                       let albumCol = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [resolvedAlbumID], options: nil).firstObject
+                    {
+                        try? await PHPhotoLibrary.shared().performChanges {
+                            if let req = PHAssetCollectionChangeRequest(for: albumCol) {
+                                req.addAssets([matchedAsset] as NSArray)
+                            }
+                        }
+                        albumAssetIDs.insert(matchedAsset.localIdentifier)
+                    }
+                    verifiedPairs.append((item, matchedAsset.localIdentifier))
+                } else {
+                    // Not yet in Apple Photos — upload it now!
+                    if resolvedIsShared {
+                        errors.append("\(item.filename): Neuere lokale Dateien können über PhotoKit nicht direkt in ein Geteiltes Album hochgeladen werden (lokale Kopie wurde sicher behalten).")
+                    } else {
+                        let prepared = PreparedPhotoAsset(
+                            displayFilename: item.filename,
+                            mediaKind: item.mediaKind,
+                            primaryURL: item.url,
+                            alternateRawURL: nil,
+                            captureDate: item.captureDate,
+                            isFavorite: tripStore.isFavorite(relativePath: item.relativePath),
+                            coveredRelativePaths: [item.relativePath]
+                        )
+                        do {
+                            if let createdID = try await self.performSingleAssetImport(prepared, albumLocalIdentifier: resolvedAlbumID) {
+                                uploadedCount += 1
+                                albumAssetIDs.insert(createdID)
+                                verifiedPairs.append((item, createdID))
+                            }
+                        } catch is CancellationError {
+                            wasCancelled = true
+                            break
+                        } catch {
+                            errors.append("\(item.filename): \(error.localizedDescription)")
+                        }
+                    }
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .convertToCloudStream,
+                    currentFilename: item.filename,
+                    completedCount: index + 1,
+                    totalCount: max(1, total)
+                )
+            }
+
+            // 2. Verify assets exist in PhotoKit, migrate metadata, and optionally move verified local copies to Trash
+            var freedCount = 0
+            var freedBytes: Int64 = 0
+            var trashedLocalPaths = Set<String>()
+
+            if !verifiedPairs.isEmpty {
+                let idsToVerify = verifiedPairs.map(\.verifiedAssetID)
+                let fetched = PHAsset.fetchAssets(withLocalIdentifiers: idsToVerify, options: nil)
+                var confirmedIDs = Set<String>()
+                fetched.enumerateObjects { asset, _, _ in
+                    confirmedIDs.insert(asset.localIdentifier)
+                }
+
+                let fm = FileManager.default
+                for pair in verifiedPairs {
+                    guard confirmedIDs.contains(pair.verifiedAssetID) else { continue }
+                    let cloudPath = "photos://\(pair.verifiedAssetID)"
+                    tripStore.migrateItemMetadata(
+                        from: pair.localItem.relativePath,
+                        to: cloudPath,
+                        linkedAssetID: pair.verifiedAssetID
+                    )
+
+                    if freeLocalSpaceAfterVerify {
+                        do {
+                            var resultingURL: NSURL?
+                            try fm.trashItem(at: pair.localItem.url, resultingItemURL: &resultingURL)
+                            trashedLocalPaths.insert(pair.localItem.relativePath)
+                            freedCount += 1
+                            freedBytes += max(0, pair.localItem.fileSize)
+                        } catch {
+                            errors.append("Lokale Kopie \(pair.localItem.filename) konnte nicht freigegeben werden: \(error.localizedDescription)")
+                        }
+                    }
+                }
+
+                if !trashedLocalPaths.isEmpty {
+                    tripStore.finalizeLocalFilesOffloadedToCloud(trashedLocalPaths: trashedLocalPaths)
+                }
+            }
+
+            // 3. Point trip's Apple Photos config to the chosen album in Direct Stream mode
+            if !wasCancelled, let resolvedAlbumID {
+                var newConfig = tripStore.applePhotosPullConfig
+                newConfig.mode = .album
+                newConfig.storageMode = .streamDirect
+                newConfig.sourceAlbumIdentifier = resolvedAlbumID
+                newConfig.sourceAlbumTitle = resolvedAlbumTitle
+                newConfig.sourceAlbumIsShared = resolvedIsShared
+                newConfig.autoSyncEnabled = true
+                tripStore.updateApplePhotosPullConfig(newConfig)
+                if !resolvedIsShared {
+                    tripStore.setApplePhotosAlbumName(resolvedAlbumTitle)
+                }
+                self.refreshCloudStreamItems(tripStore: tripStore)
+            }
+
+            self.isUploading = false
+            self.uploadProgress = nil
+            self.lastConversionReport = ApplePhotosConversionOutcome(
+                direction: .localToCloudStream,
+                processedCount: verifiedPairs.count,
+                uploadedCount: uploadedCount,
+                freedLocalCount: freedCount,
+                freedBytes: freedBytes,
+                albumTitle: resolvedAlbumTitle,
+                wasCancelled: wasCancelled,
+                errors: errors
+            )
+        }
+    }
+
+    /// Converts a Direct-Stream Apple Photos trip into a full Local Offline Archive:
+    /// downloads all cloud-streamed items in full resolution to `YYYY-MM-DD/` and migrates all metadata losslessly.
+    func convertApplePhotosStreamToLocal(tripStore: TripStore) {
+        guard !isBusy else { return }
+        guard let targetFolderURL = tripStore.targetFolderURL else { return }
+        let cloudItems = tripStore.cloudLibraryItems
+
+        isPulling = true
+        cancelRequested = false
+
+        pullTask = Task { [weak self] in
+            guard let self else { return }
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.isPulling = false
+                self.lastConversionReport = ApplePhotosConversionOutcome(
+                    direction: .cloudStreamToLocal,
+                    processedCount: 0,
+                    uploadedCount: 0,
+                    freedLocalCount: 0,
+                    freedBytes: 0,
+                    albumTitle: tripStore.applePhotosPullConfig.sourceAlbumTitle,
+                    wasCancelled: false,
+                    errors: ["Kein Zugriff auf Apple Fotos."]
+                )
+                return
+            }
+
+            var downloadedCount = 0
+            var errors: [String] = []
+            var wasCancelled = false
+            let total = cloudItems.count
+
+            for (index, cloudItem) in cloudItems.enumerated() {
+                if self.cancelRequested || Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+                guard let assetID = cloudItem.applePhotosAssetID,
+                      let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject
+                else { continue }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .convertToLocalArchive,
+                    currentFilename: cloudItem.filename,
+                    completedCount: index,
+                    totalCount: max(1, total)
+                )
+
+                let preferredResource = Self.selectPrimaryResource(for: asset)
+                do {
+                    let result = try await Self.exportAssetFullResolutionToTripFolder(
+                        asset: asset,
+                        fallbackResource: preferredResource,
+                        assetCreationDate: cloudItem.captureDate,
+                        targetFolderURL: targetFolderURL
+                    )
+                    let coord = asset.location?.coordinate
+                    let lat: Double? = (coord.map { abs($0.latitude) > 0.0001 || abs($0.longitude) > 0.0001 } == true) ? coord?.latitude : nil
+                    let lon: Double? = (lat != nil) ? coord?.longitude : nil
+
+                    tripStore.migrateItemMetadata(
+                        from: cloudItem.relativePath,
+                        to: result.relativePath,
+                        linkedAssetID: assetID
+                    )
+                    tripStore.recordApplePhotosPulled(
+                        assetID: assetID,
+                        relativePath: result.relativePath,
+                        importKey: result.importKey,
+                        latitude: lat,
+                        longitude: lon,
+                        linkedLibraryAssetID: asset.canPerform(.properties) ? assetID : nil,
+                        isFavoriteFromPhotos: asset.isFavorite
+                    )
+                    downloadedCount += 1
+                } catch is CancellationError {
+                    wasCancelled = true
+                    break
+                } catch {
+                    errors.append("\(cloudItem.filename): \(error.localizedDescription)")
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .convertToLocalArchive,
+                    currentFilename: cloudItem.filename,
+                    completedCount: index + 1,
+                    totalCount: max(1, total)
+                )
+            }
+
+            if !wasCancelled {
+                var newConfig = tripStore.applePhotosPullConfig
+                newConfig.storageMode = .downloadLocal
+                tripStore.updateApplePhotosPullConfig(newConfig)
+                tripStore.setCloudStreamItems([])
+            }
+
+            self.isPulling = false
+            self.uploadProgress = nil
+            self.lastPullFinishedAt = Date()
+            tripStore.scanLibrary()
+            self.refreshPendingPullCount(tripStore: tripStore)
+
+            self.lastConversionReport = ApplePhotosConversionOutcome(
+                direction: .cloudStreamToLocal,
+                processedCount: downloadedCount,
+                uploadedCount: 0,
+                freedLocalCount: 0,
+                freedBytes: 0,
+                albumTitle: tripStore.applePhotosPullConfig.sourceAlbumTitle,
+                wasCancelled: wasCancelled,
+                errors: errors
+            )
+        }
+    }
+
+    private func pickBestMatchingAsset(candidates: [PHAsset], for item: LibraryMediaItem) -> PHAsset? {
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+        if let stemMatch = candidates.first(where: { cand in
+            PHAssetResource.assetResources(for: cand).contains {
+                ($0.originalFilename as NSString).deletingPathExtension.lowercased() == stem
+            }
+        }) {
+            return stemMatch
+        }
+        return candidates.min { a, b in
+            let da = abs((a.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+            let db = abs((b.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+            return da < db
         }
     }
 
@@ -423,7 +934,7 @@ final class ApplePhotosService: NSObject {
             return
         }
         let config = tripStore.applePhotosPullConfig
-        guard config.isConfigured else {
+        guard config.isConfigured, config.storageMode == .downloadLocal else {
             pendingPullCount = 0
             return
         }
@@ -627,7 +1138,7 @@ final class ApplePhotosService: NSObject {
 
     /// Counts previously imported local photos that look like tiny Shared-Album thumbnails (`<= 640px`).
     func lowResolutionPhotos(in tripStore: TripStore) -> [LibraryMediaItem] {
-        tripStore.libraryItems.filter { item in
+        tripStore.localLibraryItems.filter { item in
             guard item.mediaKind == .photo, !item.isRaw else { return false }
             let maxDim = max(item.exif.width ?? 0, item.exif.height ?? 0)
             return maxDim > 0 && maxDim <= 640
@@ -1038,10 +1549,17 @@ final class ApplePhotosService: NSObject {
             guard !Task.isCancelled, let self, !self.isBusy else { return }
             self.loadAllAlbums()
             guard let tripStore = self.observedTripStore else { return }
+
+            let config = tripStore.applePhotosPullConfig
+            if config.isConfigured && config.storageMode == .streamDirect {
+                self.refreshCloudStreamItems(tripStore: tripStore)
+                return
+            }
+
             self.refreshPendingPullCount(tripStore: tripStore)
 
-            guard tripStore.applePhotosPullConfig.autoSyncEnabled,
-                  tripStore.applePhotosPullConfig.isConfigured
+            guard config.autoSyncEnabled,
+                  config.isConfigured
             else { return }
 
             if let pausedUntil = self.autoSyncPausedUntil, Date() < pausedUntil {
@@ -1053,7 +1571,6 @@ final class ApplePhotosService: NSObject {
                 return
             }
 
-            let config = tripStore.applePhotosPullConfig
             let actionableCount = self.fetchMatchingPullAssets(config: config).filter { asset in
                 !tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier)
                     && !self.failedPullAssetIDsThisSession.contains(asset.localIdentifier)

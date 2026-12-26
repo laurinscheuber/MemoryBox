@@ -66,6 +66,7 @@ struct DaySectionView: View {
 
     var body: some View {
         let coverPath = tripStore.effectiveCoverStandardizedPath
+        let coverAssetID = tripStore.effectiveCoverApplePhotosAssetID
         VStack(alignment: .leading, spacing: isCollapsed ? 0 : 14) {
             dayHeaderCard
 
@@ -73,13 +74,19 @@ struct DaySectionView: View {
                 LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : (isCompactWidth ? 10 : 14)) {
                     ForEach(dayGroup.items) { item in
                         let itemMeta = tripStore.itemMetadata(for: item.relativePath)
+                        let isCover: Bool = {
+                            if let assetID = item.applePhotosAssetID {
+                                return coverAssetID != nil && coverAssetID == assetID
+                            }
+                            return coverPath != nil && coverPath == item.url.path
+                        }()
                         LibraryGridItemView(
                             item: item,
                             isFavorite: itemMeta.isFavorite,
                             rating: itemMeta.rating,
                             hasNote: !itemMeta.note.isEmpty,
                             hasQuickEdit: itemMeta.hasActiveEdit,
-                            isTripCover: coverPath != nil && coverPath == item.url.path,
+                            isTripCover: isCover,
                             isSelectionMode: isSelectionMode,
                             isSelected: selectedIDs.contains(item.id),
                             isFocused: focusedItemID == item.id,
@@ -239,8 +246,8 @@ struct DaySectionView: View {
                     .overlay(Capsule().strokeBorder(theme.border.opacity(0.8), lineWidth: 1))
                     .fixedSize()
 
-                // Subtle Share button (needs NSView anchor for macOS NSSharingServicePicker)
-                ShareSheetButton(items: { dayGroup.items.map(\.url) }, disabled: dayGroup.items.isEmpty) {
+                // Subtle Share button (supports local AND cloud-streamed items on demand)
+                ShareSheetButton(mediaItems: { dayGroup.items }, disabled: dayGroup.items.isEmpty) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.caption.weight(.medium))
                 }
