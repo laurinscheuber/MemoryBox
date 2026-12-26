@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import Observation
+import Photos
 
 enum DateCorrectionMode: String, CaseIterable, Identifiable, Sendable {
     case shiftByReference
@@ -124,6 +125,35 @@ final class DateCorrectionService {
             )
 
             let newDate = dateTransform(item, index)
+
+            if let assetID = item.applePhotosAssetID {
+                var photoKitUpdated = false
+                if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject,
+                   asset.canPerform(.properties)
+                {
+                    do {
+                        try await PHPhotoLibrary.shared().performChanges {
+                            let req = PHAssetChangeRequest(for: asset)
+                            req.creationDate = newDate
+                        }
+                        photoKitUpdated = true
+                        embeddedUpdated += 1
+                    } catch {
+                        // Fall back cleanly to MemoryBox customCaptureDate override
+                    }
+                }
+                if !photoKitUpdated {
+                    rawOverrides += 1
+                }
+                tripStore.setCustomCaptureDate(newDate, for: item.relativePath)
+                updated += 1
+                progress = DateCorrectionProgress(
+                    currentFilename: item.filename,
+                    completedCount: index + 1,
+                    totalCount: total
+                )
+                continue
+            }
 
             do {
                 var currentURL = item.url

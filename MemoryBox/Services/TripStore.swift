@@ -20,6 +20,8 @@ final class TripStore {
     private(set) var libraryItems: [LibraryMediaItem] = [] {
         didSet { rebuildLibraryCaches() }
     }
+    private(set) var localScannedItems: [LibraryMediaItem] = []
+    private(set) var cloudStreamItems: [LibraryMediaItem] = []
     private(set) var isScanningLibrary: Bool = false
     private(set) var lastSaveError: String?
     private(set) var lastSavedAt: Date?
@@ -32,6 +34,7 @@ final class TripStore {
     private(set) var unmappedDayGroups: [DayGroup] = []
     private(set) var effectiveCoverImageURL: URL?
     private(set) var effectiveCoverStandardizedPath: String?
+    private(set) var effectiveCoverApplePhotosAssetID: String?
     private(set) var tripDateRangeText: String?
     private(set) var availableCameraModels: [String] = []
     private(set) var favoriteCount: Int = 0
@@ -91,6 +94,74 @@ final class TripStore {
     var hasCustomCoverImage: Bool {
         (tripData.coverCustomImagePath?.isEmpty == false)
             || (tripData.coverImageRelativePath?.isEmpty == false)
+            || (tripData.coverApplePhotosAssetID?.isEmpty == false)
+    }
+
+    var effectiveCoverKey: String {
+        if let assetID = effectiveCoverApplePhotosAssetID, !assetID.isEmpty {
+            return "pk:\(assetID)"
+        }
+        return effectiveCoverStandardizedPath ?? ""
+    }
+
+    var localLibraryItems: [LibraryMediaItem] {
+        localScannedItems
+    }
+
+    var cloudLibraryItems: [LibraryMediaItem] {
+        cloudStreamItems
+    }
+
+    var localStorageBytes: Int64 {
+        localScannedItems.reduce(0) { $0 + max(0, $1.fileSize) }
+    }
+
+    var isDirectApplePhotosStreamMode: Bool {
+        applePhotosPullConfig.isConfigured && applePhotosPullConfig.storageMode == .streamDirect
+    }
+
+    func setCloudStreamItems(_ items: [LibraryMediaItem]) {
+        guard cloudStreamItems != items else { return }
+        cloudStreamItems = items
+        rebuildMergedLibraryItems()
+    }
+
+    private func rebuildMergedLibraryItems() {
+        guard !cloudStreamItems.isEmpty else {
+            if libraryItems != localScannedItems {
+                libraryItems = localScannedItems
+            }
+            return
+        }
+
+        // Deduplicate cloud items against local files already present on disk
+        var localLinkedAssetIDs = Set<String>()
+        var localDayStemKeys = Set<String>()
+        for local in localScannedItems {
+            if let linked = tripData.items[local.relativePath]?.applePhotosAssetID, !linked.isEmpty {
+                localLinkedAssetIDs.insert(linked)
+            }
+            let stem = (local.filename as NSString).deletingPathExtension.lowercased()
+            localDayStemKeys.insert("\(local.dayKey)|\(stem)")
+        }
+
+        var merged = localScannedItems
+        merged.reserveCapacity(localScannedItems.count + cloudStreamItems.count)
+
+        for cloud in cloudStreamItems {
+            if let assetID = cloud.applePhotosAssetID, localLinkedAssetIDs.contains(assetID) {
+                continue
+            }
+            let stem = (cloud.filename as NSString).deletingPathExtension.lowercased()
+            if localDayStemKeys.contains("\(cloud.dayKey)|\(stem)") {
+                continue
+            }
+            merged.append(cloud)
+        }
+
+        if libraryItems != merged {
+            libraryItems = merged
+        }
     }
 
     var dataFileURL: URL? {
@@ -179,7 +250,7 @@ final class TripStore {
                 if firstPhoto == nil { firstPhoto = item }
                 if isFav && firstFavPhoto == nil { firstFavPhoto = item }
             }
-            if !applePhotosSyncedPathSet.contains(item.relativePath) {
+            if !item.isCloudStreamed && !applePhotosSyncedPathSet.contains(item.relativePath) {
                 if !(skipRaw && item.mediaKind == .photo && item.isRaw) {
                     unsynced += 1
                 }
@@ -189,7 +260,7 @@ final class TripStore {
         if favoriteCount != favs { favoriteCount = favs }
         if unsyncedApplePhotosTotalCount != unsynced { unsyncedApplePhotosTotalCount = unsynced }
 
-        // 2. Effective Cover Image URL (checks disk ONLY when custom cover path actually changes!)
+        // 2. Effective Cover Image (supports local files AND cloud-streamed Apple Photos covers!)
         let candidateKey = "\(targetFolderURL?.path ?? "")|\(tripData.coverCustomImagePath ?? "")|\(tripData.coverImageRelativePath ?? "")"
         if cachedCustomCoverCandidate != candidateKey {
             cachedCustomCoverCandidate = candidateKey
@@ -204,10 +275,32 @@ final class TripStore {
             }
         }
 
-        let resolvedCover = cachedCustomCoverValidURL ?? firstFavPhoto?.url ?? firstPhoto?.url ?? libraryItems.first?.url
-        let resolvedCoverPath = resolvedCover?.standardizedFileURL.path
-        if effectiveCoverImageURL != resolvedCover { effectiveCoverImageURL = resolvedCover }
+        let resolvedCoverURL: URL?
+        let resolvedCoverAssetID: String?
+
+        if let explicitAssetID = tripData.coverApplePhotosAssetID, !explicitAssetID.isEmpty {
+            resolvedCoverURL = nil
+            resolvedCoverAssetID = explicitAssetID
+        } else if let customLocal = cachedCustomCoverValidURL {
+            resolvedCoverURL = customLocal
+            resolvedCoverAssetID = nil
+        } else if let fallback = firstFavPhoto ?? firstPhoto ?? libraryItems.first {
+            if let assetID = fallback.applePhotosAssetID {
+                resolvedCoverURL = nil
+                resolvedCoverAssetID = assetID
+            } else {
+                resolvedCoverURL = fallback.url
+                resolvedCoverAssetID = nil
+            }
+        } else {
+            resolvedCoverURL = nil
+            resolvedCoverAssetID = nil
+        }
+
+        let resolvedCoverPath = resolvedCoverURL?.standardizedFileURL.path
+        if effectiveCoverImageURL != resolvedCoverURL { effectiveCoverImageURL = resolvedCoverURL }
         if effectiveCoverStandardizedPath != resolvedCoverPath { effectiveCoverStandardizedPath = resolvedCoverPath }
+        if effectiveCoverApplePhotosAssetID != resolvedCoverAssetID { effectiveCoverApplePhotosAssetID = resolvedCoverAssetID }
 
         // 3. Map Day Stops & Unmapped Days
         var stops: [TripMapDayStop] = []
@@ -348,13 +441,20 @@ final class TripStore {
         }
     }
 
-    func createNewTrip(name: String, in parentFolderURL: URL) throws {
+    func createNewTrip(
+        name: String,
+        in parentFolderURL: URL,
+        initialPullConfig: ApplePhotosPullConfig? = nil
+    ) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitizedFolderName = trimmed.replacingOccurrences(of: "/", with: "-")
         let tripURL = parentFolderURL.appendingPathComponent(sanitizedFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: tripURL, withIntermediateDirectories: true)
         addOrActivateTripFolder(tripURL, customName: trimmed)
+        if let initialPullConfig, initialPullConfig.isConfigured {
+            updateApplePhotosPullConfig(initialPullConfig)
+        }
     }
 
     func addOrActivateTripFolder(_ url: URL, customName: String? = nil) {
@@ -426,6 +526,9 @@ final class TripStore {
     func setTargetFolder(_ url: URL, persist: Bool = true) {
         flushSaveImmediately()
         targetFolderURL = url
+        localScannedItems = []
+        cloudStreamItems = []
+        libraryItems = []
         if persist {
             UserDefaults.standard.set(url.path, forKey: Self.targetFolderDefaultsKey)
         }
@@ -465,22 +568,39 @@ final class TripStore {
     // MARK: - Trip Profile / Cover Picture
 
     func setTripCoverItem(_ item: LibraryMediaItem) {
+        if let assetID = item.applePhotosAssetID {
+            guard tripData.coverApplePhotosAssetID != assetID || tripData.coverImageRelativePath != nil || tripData.coverCustomImagePath != nil else { return }
+            applyTripCover(relativePath: nil, customPath: nil, applePhotosAssetID: assetID, undoActionName: "Titelbild ändern")
+            return
+        }
         let oldRelative = tripData.coverImageRelativePath
         let oldCustom = tripData.coverCustomImagePath
-        guard oldRelative != item.relativePath || oldCustom != nil else { return }
-        applyTripCover(relativePath: item.relativePath, customPath: nil, undoActionName: "Titelbild ändern")
+        guard oldRelative != item.relativePath || oldCustom != nil || tripData.coverApplePhotosAssetID != nil else { return }
+        applyTripCover(relativePath: item.relativePath, customPath: nil, applePhotosAssetID: nil, undoActionName: "Titelbild ändern")
     }
 
-    private func applyTripCover(relativePath: String?, customPath: String?, undoActionName: String) {
+    private func applyTripCover(
+        relativePath: String?,
+        customPath: String?,
+        applePhotosAssetID: String?,
+        undoActionName: String
+    ) {
         let prevRelative = tripData.coverImageRelativePath
         let prevCustom = tripData.coverCustomImagePath
+        let prevAssetID = tripData.coverApplePhotosAssetID
         tripData.coverImageRelativePath = relativePath
         tripData.coverCustomImagePath = customPath
+        tripData.coverApplePhotosAssetID = applePhotosAssetID
         flushSaveImmediately()
         syncActiveTripCoverCache()
 
         registerUndo(actionName: undoActionName) { store in
-            store.applyTripCover(relativePath: prevRelative, customPath: prevCustom, undoActionName: undoActionName)
+            store.applyTripCover(
+                relativePath: prevRelative,
+                customPath: prevCustom,
+                applePhotosAssetID: prevAssetID,
+                undoActionName: undoActionName
+            )
         }
     }
 
@@ -518,8 +638,8 @@ final class TripStore {
     }
 
     func resetTripCoverToAutomatic() {
-        guard tripData.coverImageRelativePath != nil || tripData.coverCustomImagePath != nil else { return }
-        applyTripCover(relativePath: nil, customPath: nil, undoActionName: "Titelbild zurücksetzen")
+        guard tripData.coverImageRelativePath != nil || tripData.coverCustomImagePath != nil || tripData.coverApplePhotosAssetID != nil else { return }
+        applyTripCover(relativePath: nil, customPath: nil, applePhotosAssetID: nil, undoActionName: "Titelbild zurücksetzen")
     }
 
     func syncActiveTripCoverCache() {
@@ -758,6 +878,9 @@ final class TripStore {
 
     func unsyncedApplePhotosItems(from items: [LibraryMediaItem]) -> [LibraryMediaItem] {
         items.filter { item in
+            if item.isCloudStreamed {
+                return false
+            }
             if applePhotosSyncedPathSet.contains(item.relativePath) {
                 return false
             }
@@ -766,6 +889,68 @@ final class TripStore {
             }
             return true
         }
+    }
+
+    /// Migrates all MemoryBox item metadata (favorites, ratings, notes, edits, custom date/GPS & cover)
+    /// when converting a media item between Local storage and Direct Apple Photos Cloud Stream.
+    func migrateItemMetadata(
+        from oldRelativePath: String,
+        to newRelativePath: String,
+        linkedAssetID: String?
+    ) {
+        guard oldRelativePath != newRelativePath else { return }
+        if var existing = tripData.items[oldRelativePath] {
+            if let linkedAssetID, !linkedAssetID.isEmpty {
+                existing.applePhotosAssetID = linkedAssetID
+            }
+            var target = tripData.items[newRelativePath] ?? MediaItemMetadata()
+            target.isFavorite = target.isFavorite || existing.isFavorite
+            target.rating = max(target.rating, existing.rating)
+            if target.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                target.note = existing.note
+            }
+            if target.customCaptureDate == nil { target.customCaptureDate = existing.customCaptureDate }
+            if !target.hasCustomCoordinates && existing.hasCustomCoordinates {
+                target.customLatitude = existing.customLatitude
+                target.customLongitude = existing.customLongitude
+            }
+            if !target.hasActiveEdit && existing.hasActiveEdit {
+                target.editState = existing.editState
+            }
+            if target.applePhotosAssetID == nil {
+                target.applePhotosAssetID = existing.applePhotosAssetID ?? linkedAssetID
+            }
+            tripData.items[newRelativePath] = target
+            tripData.items.removeValue(forKey: oldRelativePath)
+        } else if let linkedAssetID, !linkedAssetID.isEmpty {
+            var target = tripData.items[newRelativePath] ?? MediaItemMetadata()
+            if target.applePhotosAssetID == nil {
+                target.applePhotosAssetID = linkedAssetID
+                tripData.items[newRelativePath] = target
+            }
+        }
+
+        // Preserve custom cover photo across Local <-> Cloud conversion
+        if tripData.coverImageRelativePath == oldRelativePath, let linkedAssetID, newRelativePath.hasPrefix("photos://") {
+            tripData.coverImageRelativePath = nil
+            tripData.coverApplePhotosAssetID = linkedAssetID
+        } else if let coverID = tripData.coverApplePhotosAssetID, oldRelativePath == "photos://\(coverID)", !newRelativePath.hasPrefix("photos://") {
+            tripData.coverApplePhotosAssetID = nil
+            tripData.coverImageRelativePath = newRelativePath
+        }
+    }
+
+    /// Removes local files from `localScannedItems` after verified offload to Apple Photos (moved to macOS Trash).
+    func finalizeLocalFilesOffloadedToCloud(trashedLocalPaths: Set<String>) {
+        guard !trashedLocalPaths.isEmpty else { return }
+        for path in trashedLocalPaths {
+            applePhotosSyncedPathSet.remove(path)
+        }
+        tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+        localScannedItems.removeAll { trashedLocalPaths.contains($0.relativePath) }
+        rebuildMergedLibraryItems()
+        flushSaveImmediately()
+        syncActiveTripCoverCache()
     }
 
     // MARK: - Duplicate History
@@ -1054,11 +1239,12 @@ final class TripStore {
 
     /// Safely moves the given local trip items to macOS Trash and cleans up their metadata entries.
     func trashItems(_ items: [LibraryMediaItem]) -> (trashedCount: Int, errors: [String]) {
+        let localOnly = items.filter { !$0.isCloudStreamed }
         let fm = FileManager.default
         var trashedPaths = Set<String>()
         var errors: [String] = []
 
-        for item in items {
+        for item in localOnly {
             do {
                 var resultingURL: NSURL?
                 try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
@@ -1074,7 +1260,8 @@ final class TripStore {
                 applePhotosSyncedPathSet.remove(path)
             }
             tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
-            libraryItems.removeAll { trashedPaths.contains($0.relativePath) }
+            localScannedItems.removeAll { trashedPaths.contains($0.relativePath) }
+            rebuildMergedLibraryItems()
             flushSaveImmediately()
             syncActiveTripCoverCache()
         }
@@ -1194,10 +1381,11 @@ final class TripStore {
                 customDates: customDatesSnapshot,
                 customCoordinates: coordsSnapshot
             )
-            guard !Task.isCancelled else { return }
-            self?.libraryItems = scanned
-            self?.isScanningLibrary = false
-            self?.syncActiveTripCoverCache()
+            guard !Task.isCancelled, let self else { return }
+            self.localScannedItems = scanned
+            self.rebuildMergedLibraryItems()
+            self.isScanningLibrary = false
+            self.syncActiveTripCoverCache()
         }
     }
 

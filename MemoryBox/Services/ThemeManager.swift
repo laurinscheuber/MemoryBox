@@ -14,6 +14,7 @@ final class ThemeManager {
     }
 
     private(set) var activeCoverURL: URL?
+    private(set) var activeCoverApplePhotosAssetID: String?
     private(set) var extractedCoverPalette: ExtractedCoverPalette?
     private(set) var isExtractingPalette: Bool = false
     var showingDesignStudio: Bool = false
@@ -30,12 +31,30 @@ final class ThemeManager {
         }
     }
 
-    func updateActiveTripCover(_ coverURL: URL?) {
+    func updateActiveTripCover(_ coverURL: URL?, applePhotosAssetID: String? = nil) {
         let standardized = coverURL?.standardizedFileURL
-        guard standardized != activeCoverURL else { return }
+        guard standardized != activeCoverURL || applePhotosAssetID != activeCoverApplePhotosAssetID else { return }
         activeCoverURL = standardized
+        activeCoverApplePhotosAssetID = applePhotosAssetID
 
         extractionTask?.cancel()
+        if let assetID = applePhotosAssetID, !assetID.isEmpty {
+            isExtractingPalette = true
+            extractionTask = Task { [weak self] in
+                let thumb = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: 256)
+                guard !Task.isCancelled, let self else { return }
+                if let cg = thumb?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let palette = await TripPaletteExtractor.shared.extractPalette(from: cg, cacheKey: "pk:\(assetID)")
+                    guard !Task.isCancelled else { return }
+                    self.extractedCoverPalette = palette
+                } else {
+                    self.extractedCoverPalette = nil
+                }
+                self.isExtractingPalette = false
+            }
+            return
+        }
+
         guard let standardized else {
             extractedCoverPalette = nil
             isExtractingPalette = false

@@ -24,6 +24,21 @@ actor TripPaletteExtractor {
         return extracted
     }
 
+    func extractPalette(from cgImage: CGImage, cacheKey: String) async -> ExtractedCoverPalette? {
+        if let cached = cache[cacheKey] {
+            return cached
+        }
+
+        let extracted = await Task.detached(priority: .userInitiated) {
+            Self.analyzeCGImage(cgImage)
+        }.value
+
+        if let extracted {
+            cache[cacheKey] = extracted
+        }
+        return extracted
+    }
+
     private nonisolated static func analyzeImage(at url: URL) -> ExtractedCoverPalette? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
@@ -39,6 +54,10 @@ actor TripPaletteExtractor {
         else {
             return nil
         }
+        return analyzeCGImage(cgImage)
+    }
+
+    private nonisolated static func analyzeCGImage(_ cgImage: CGImage) -> ExtractedCoverPalette? {
 
         let size = 48
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
