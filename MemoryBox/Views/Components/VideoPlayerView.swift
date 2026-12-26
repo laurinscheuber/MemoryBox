@@ -1,6 +1,8 @@
 import AVFoundation
 import AVKit
 import Observation
+import os
+import Photos
 import SwiftUI
 
 @MainActor
@@ -8,11 +10,20 @@ import SwiftUI
 final class VideoPlaybackController {
     private(set) var isPlaying: Bool = false
     private(set) var isMuted: Bool = false
+    private(set) var isLoadingFromCloud: Bool = false
+    private(set) var cloudLoadProgress: Double?
+    private(set) var loadErrorMessage: String?
     fileprivate weak var player: AVPlayer?
 
     func attach(_ player: AVPlayer?) {
         self.player = player
         syncState()
+    }
+
+    func setCloudLoading(_ loading: Bool, progress: Double? = nil, error: String? = nil) {
+        isLoadingFromCloud = loading
+        cloudLoadProgress = progress
+        loadErrorMessage = error
     }
 
     func togglePlayPause() {
@@ -59,9 +70,29 @@ final class VideoPlaybackController {
 }
 
 struct VideoPlayerView: NSViewRepresentable {
-    let url: URL
+    let url: URL?
+    let applePhotosAssetID: String?
     var applyDLogMLut: Bool = false
     var controller: VideoPlaybackController? = nil
+
+    init(url: URL, applyDLogMLut: Bool = false, controller: VideoPlaybackController? = nil) {
+        self.url = url
+        self.applePhotosAssetID = nil
+        self.applyDLogMLut = applyDLogMLut
+        self.controller = controller
+    }
+
+    init(applePhotosAssetID: String, applyDLogMLut: Bool = false, controller: VideoPlaybackController? = nil) {
+        self.url = nil
+        self.applePhotosAssetID = applePhotosAssetID
+        self.applyDLogMLut = applyDLogMLut
+        self.controller = controller
+    }
+
+    private var sourceKey: String {
+        if let applePhotosAssetID { return "pk:\(applePhotosAssetID)" }
+        return "url:\(url?.path ?? "")"
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -73,14 +104,26 @@ struct VideoPlayerView: NSViewRepresentable {
         playerView.showsFullScreenToggleButton = true
         playerView.updatesNowPlayingInfoCenter = false
         context.coordinator.controller = controller
-        context.coordinator.load(url: url, applyDLogMLut: applyDLogMLut, into: playerView)
+        context.coordinator.load(
+            url: url,
+            applePhotosAssetID: applePhotosAssetID,
+            sourceKey: sourceKey,
+            applyDLogMLut: applyDLogMLut,
+            into: playerView
+        )
         return playerView
     }
 
     func updateNSView(_ nsView: AVPlayerView, context: Context) {
         context.coordinator.controller = controller
-        if context.coordinator.currentURL != url {
-            context.coordinator.load(url: url, applyDLogMLut: applyDLogMLut, into: nsView)
+        if context.coordinator.currentSourceKey != sourceKey {
+            context.coordinator.load(
+                url: url,
+                applePhotosAssetID: applePhotosAssetID,
+                sourceKey: sourceKey,
+                applyDLogMLut: applyDLogMLut,
+                into: nsView
+            )
         } else if context.coordinator.currentDLogM != applyDLogMLut {
             context.coordinator.updateLUT(applyDLogMLut: applyDLogMLut)
         }
@@ -92,22 +135,98 @@ struct VideoPlayerView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var currentURL: URL?
+        var currentSourceKey: String?
         var currentDLogM: Bool = false
         var player: AVPlayer?
         weak var controller: VideoPlaybackController?
         private var lutTask: Task<Void, Never>?
         private var rateObservation: NSKeyValueObservation?
+        private var activePhotoKitRequestID: PHImageRequestID?
 
-        func load(url: URL, applyDLogMLut: Bool, into playerView: AVPlayerView) {
-            lutTask?.cancel()
+        func load(
+            url: URL?,
+            applePhotosAssetID: String?,
+            sourceKey: String,
+            applyDLogMLut: Bool,
+            into playerView: AVPlayerView
+        ) {
+            cancelPendingRequests()
             rateObservation?.invalidate()
             player?.pause()
-            currentURL = url
+            currentSourceKey = sourceKey
             currentDLogM = applyDLogMLut
+
+            if let assetID = applePhotosAssetID {
+                loadFromPhotoKit(assetID: assetID, applyDLogMLut: applyDLogMLut, into: playerView)
+                return
+            }
+
+            controller?.setCloudLoading(false)
+            guard let url else {
+                playerView.player = nil
+                controller?.attach(nil)
+                return
+            }
 
             let asset = AVURLAsset(url: url)
             let item = AVPlayerItem(asset: asset)
+            attachPlayerItem(item, applyDLogMLut: applyDLogMLut, into: playerView)
+        }
+
+        private func loadFromPhotoKit(assetID: String, applyDLogMLut: Bool, into playerView: AVPlayerView) {
+            playerView.player = nil
+            controller?.attach(nil)
+            controller?.setCloudLoading(true, progress: nil, error: nil)
+
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else {
+                controller?.setCloudLoading(false, progress: nil, error: "Video wurde in Apple Fotos nicht gefunden.")
+                return
+            }
+
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .automatic
+            options.version = .current
+            options.progressHandler = { [weak self] progress, _, _, _ in
+                Task { @MainActor [weak self] in
+                    self?.controller?.setCloudLoading(true, progress: progress, error: nil)
+                }
+            }
+
+            let expectedKey = currentSourceKey
+            let delivered = OSAllocatedUnfairLock(initialState: false)
+            let reqID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { [weak self, weak playerView] playerItem, info in
+                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                if isCancelled { return }
+                let shouldHandle = delivered.withLock { already -> Bool in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                guard shouldHandle else { return }
+
+                let errorDesc = (info?[PHImageErrorKey] as? Error)?.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.currentSourceKey == expectedKey, let playerView else { return }
+                        self.activePhotoKitRequestID = nil
+                        if let playerItem {
+                            self.controller?.setCloudLoading(false, progress: nil, error: nil)
+                            self.attachPlayerItem(playerItem, applyDLogMLut: applyDLogMLut, into: playerView)
+                        } else {
+                            self.controller?.setCloudLoading(
+                                false,
+                                progress: nil,
+                                error: errorDesc ?? "Video konnte nicht aus iCloud gestreamt werden. Prüfe deine Internetverbindung."
+                            )
+                        }
+                    }
+                }
+            }
+            activePhotoKitRequestID = reqID
+        }
+
+        private func attachPlayerItem(_ item: AVPlayerItem, applyDLogMLut: Bool, into playerView: AVPlayerView) {
             let newPlayer = AVPlayer(playerItem: item)
             player = newPlayer
             playerView.player = newPlayer
@@ -120,7 +239,7 @@ struct VideoPlayerView: NSViewRepresentable {
             }
 
             if applyDLogMLut {
-                applyLUTAsync(to: item, asset: asset)
+                applyLUTAsync(to: item, asset: item.asset)
             }
         }
 
@@ -143,16 +262,25 @@ struct VideoPlayerView: NSViewRepresentable {
             }
         }
 
-        func teardown(playerView: AVPlayerView) {
+        private func cancelPendingRequests() {
             lutTask?.cancel()
             lutTask = nil
+            if let reqID = activePhotoKitRequestID {
+                PHImageManager.default().cancelImageRequest(reqID)
+                activePhotoKitRequestID = nil
+            }
+        }
+
+        func teardown(playerView: AVPlayerView) {
+            cancelPendingRequests()
             rateObservation?.invalidate()
             rateObservation = nil
             player?.pause()
             player?.replaceCurrentItem(with: nil)
             player = nil
             controller?.attach(nil)
-            currentURL = nil
+            controller?.setCloudLoading(false)
+            currentSourceKey = nil
             currentDLogM = false
             playerView.player = nil
         }

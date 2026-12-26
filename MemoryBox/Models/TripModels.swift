@@ -64,8 +64,30 @@ enum ApplePhotosPullSourceMode: String, Codable, CaseIterable, Identifiable, Sen
     }
 }
 
+enum ApplePhotosStorageMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case streamDirect
+    case downloadLocal
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .streamDirect: return "Direkt streamen (spart Speicher)"
+        case .downloadLocal: return "Lokal im Ordner speichern (Offline)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .streamDirect: return "iCloud-Stream"
+        case .downloadLocal: return "Lokal"
+        }
+    }
+}
+
 struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
     var mode: ApplePhotosPullSourceMode
+    var storageMode: ApplePhotosStorageMode
     var sourceAlbumIdentifier: String?
     var sourceAlbumTitle: String?
     var sourceAlbumIsShared: Bool
@@ -75,6 +97,7 @@ struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
 
     init(
         mode: ApplePhotosPullSourceMode = .disabled,
+        storageMode: ApplePhotosStorageMode = .downloadLocal,
         sourceAlbumIdentifier: String? = nil,
         sourceAlbumTitle: String? = nil,
         sourceAlbumIsShared: Bool = false,
@@ -83,6 +106,7 @@ struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
         autoSyncEnabled: Bool = false
     ) {
         self.mode = mode
+        self.storageMode = storageMode
         self.sourceAlbumIdentifier = sourceAlbumIdentifier
         self.sourceAlbumTitle = sourceAlbumTitle
         self.sourceAlbumIsShared = sourceAlbumIsShared
@@ -104,6 +128,7 @@ struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case mode
+        case storageMode
         case sourceAlbumIdentifier
         case sourceAlbumTitle
         case sourceAlbumIsShared
@@ -115,6 +140,7 @@ struct ApplePhotosPullConfig: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.mode = try container.decodeIfPresent(ApplePhotosPullSourceMode.self, forKey: .mode) ?? .disabled
+        self.storageMode = try container.decodeIfPresent(ApplePhotosStorageMode.self, forKey: .storageMode) ?? .downloadLocal
         self.sourceAlbumIdentifier = try container.decodeIfPresent(String.self, forKey: .sourceAlbumIdentifier)
         self.sourceAlbumTitle = try container.decodeIfPresent(String.self, forKey: .sourceAlbumTitle)
         self.sourceAlbumIsShared = try container.decodeIfPresent(Bool.self, forKey: .sourceAlbumIsShared) ?? false
@@ -293,6 +319,7 @@ struct TripData: Codable, Sendable, Equatable {
     var backupFolderPath: String?
     var coverImageRelativePath: String?
     var coverCustomImagePath: String?
+    var coverApplePhotosAssetID: String?
     var gpxTracks: [GPXTrackRecord]
 
     init(
@@ -311,6 +338,7 @@ struct TripData: Codable, Sendable, Equatable {
         backupFolderPath: String? = nil,
         coverImageRelativePath: String? = nil,
         coverCustomImagePath: String? = nil,
+        coverApplePhotosAssetID: String? = nil,
         gpxTracks: [GPXTrackRecord] = []
     ) {
         self.version = version
@@ -328,6 +356,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.backupFolderPath = backupFolderPath
         self.coverImageRelativePath = coverImageRelativePath
         self.coverCustomImagePath = coverCustomImagePath
+        self.coverApplePhotosAssetID = coverApplePhotosAssetID
         self.gpxTracks = gpxTracks
     }
 
@@ -347,6 +376,7 @@ struct TripData: Codable, Sendable, Equatable {
         case backupFolderPath
         case coverImageRelativePath
         case coverCustomImagePath
+        case coverApplePhotosAssetID
         case gpxTracks
     }
 
@@ -367,6 +397,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.backupFolderPath = try container.decodeIfPresent(String.self, forKey: .backupFolderPath)
         self.coverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .coverImageRelativePath)
         self.coverCustomImagePath = try container.decodeIfPresent(String.self, forKey: .coverCustomImagePath)
+        self.coverApplePhotosAssetID = try container.decodeIfPresent(String.self, forKey: .coverApplePhotosAssetID)
         self.gpxTracks = try container.decodeIfPresent([GPXTrackRecord].self, forKey: .gpxTracks) ?? []
     }
 }
@@ -558,6 +589,37 @@ struct LibraryMediaItem: Identifiable, Hashable, Sendable {
     let captureDate: Date
     let dayKey: String
     let exif: MediaExifInfo
+    let applePhotosAssetID: String?
+
+    var isCloudStreamed: Bool {
+        applePhotosAssetID != nil
+    }
+
+    init(
+        id: String,
+        relativePath: String,
+        url: URL,
+        filename: String,
+        fileSize: Int64,
+        mediaKind: MediaKind,
+        isRaw: Bool,
+        captureDate: Date,
+        dayKey: String,
+        exif: MediaExifInfo,
+        applePhotosAssetID: String? = nil
+    ) {
+        self.id = id
+        self.relativePath = relativePath
+        self.url = url
+        self.filename = filename
+        self.fileSize = fileSize
+        self.mediaKind = mediaKind
+        self.isRaw = isRaw
+        self.captureDate = captureDate
+        self.dayKey = dayKey
+        self.exif = exif
+        self.applePhotosAssetID = applePhotosAssetID
+    }
 }
 
 struct DayGroup: Identifiable, Hashable, Sendable {
