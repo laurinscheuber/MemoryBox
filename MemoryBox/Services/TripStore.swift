@@ -120,6 +120,66 @@ final class TripStore {
         applePhotosPullConfig.isConfigured && applePhotosPullConfig.storageMode == .streamDirect
     }
 
+    var additionalApplePhotosAssetIDs: [String] {
+        tripData.additionalApplePhotosAssetIDs
+    }
+
+    var hasAnyCloudStreamSource: Bool {
+        isDirectApplePhotosStreamMode || !tripData.additionalApplePhotosAssetIDs.isEmpty
+    }
+
+    func isManuallyAddedCloudAsset(_ assetID: String) -> Bool {
+        tripData.additionalApplePhotosAssetIDs.contains(assetID)
+    }
+
+    @discardableResult
+    func addAdditionalApplePhotosAssetIDs(_ ids: [String]) -> Int {
+        var existing = Set(tripData.additionalApplePhotosAssetIDs)
+        var newlyAdded: [String] = []
+        for id in ids where !id.isEmpty {
+            if existing.insert(id).inserted {
+                newlyAdded.append(id)
+            }
+        }
+        guard !newlyAdded.isEmpty else { return 0 }
+        tripData.additionalApplePhotosAssetIDs.append(contentsOf: newlyAdded)
+        flushSaveImmediately()
+
+        let addedCopy = newlyAdded
+        registerUndo(actionName: "Apple-Fotos hinzufügen") { store in
+            _ = store.removeAdditionalApplePhotosAssetIDs(addedCopy)
+        }
+        return newlyAdded.count
+    }
+
+    @discardableResult
+    func removeAdditionalApplePhotosAssetIDs(_ ids: [String]) -> Int {
+        let toRemove = Set(ids)
+        let actuallyRemoved = tripData.additionalApplePhotosAssetIDs.filter { toRemove.contains($0) }
+        guard !actuallyRemoved.isEmpty else { return 0 }
+        tripData.additionalApplePhotosAssetIDs.removeAll { toRemove.contains($0) }
+        cloudStreamItems.removeAll { item in
+            if let assetID = item.applePhotosAssetID, toRemove.contains(assetID) {
+                return true
+            }
+            return false
+        }
+        rebuildMergedLibraryItems()
+        flushSaveImmediately()
+
+        let removedCopy = actuallyRemoved
+        registerUndo(actionName: "Apple-Fotos entfernen") { store in
+            _ = store.addAdditionalApplePhotosAssetIDs(removedCopy)
+        }
+        return actuallyRemoved.count
+    }
+
+    func clearAdditionalApplePhotosAssetIDs() {
+        guard !tripData.additionalApplePhotosAssetIDs.isEmpty else { return }
+        tripData.additionalApplePhotosAssetIDs = []
+        flushSaveImmediately()
+    }
+
     func setCloudStreamItems(_ items: [LibraryMediaItem]) {
         guard cloudStreamItems != items else { return }
         cloudStreamItems = items
@@ -787,6 +847,7 @@ final class TripStore {
     func isKnownApplePhotosAsset(localIdentifier: String) -> Bool {
         applePhotosUploadedAssetIDSet.contains(localIdentifier)
             || applePhotosPulledAssetIDSet.contains(localIdentifier)
+            || tripData.additionalApplePhotosAssetIDs.contains(localIdentifier)
     }
 
     func recordApplePhotosSynced(relativePaths: [String], uploadedAssetIDs: [String] = []) {

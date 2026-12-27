@@ -312,6 +312,7 @@ struct TripData: Codable, Sendable, Equatable {
     var applePhotosSyncedPaths: [String]
     var applePhotosUploadedAssetIDs: [String]
     var applePhotosPulledAssetIDs: [String]
+    var additionalApplePhotosAssetIDs: [String]
     var applePhotosAlbumName: String?
     var applePhotosRawMode: ApplePhotosRawMode
     var applePhotosPullConfig: ApplePhotosPullConfig
@@ -331,6 +332,7 @@ struct TripData: Codable, Sendable, Equatable {
         applePhotosSyncedPaths: [String] = [],
         applePhotosUploadedAssetIDs: [String] = [],
         applePhotosPulledAssetIDs: [String] = [],
+        additionalApplePhotosAssetIDs: [String] = [],
         applePhotosAlbumName: String? = nil,
         applePhotosRawMode: ApplePhotosRawMode = .pairRawWithJpeg,
         applePhotosPullConfig: ApplePhotosPullConfig = ApplePhotosPullConfig(),
@@ -349,6 +351,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosSyncedPaths = applePhotosSyncedPaths
         self.applePhotosUploadedAssetIDs = applePhotosUploadedAssetIDs
         self.applePhotosPulledAssetIDs = applePhotosPulledAssetIDs
+        self.additionalApplePhotosAssetIDs = additionalApplePhotosAssetIDs
         self.applePhotosAlbumName = applePhotosAlbumName
         self.applePhotosRawMode = applePhotosRawMode
         self.applePhotosPullConfig = applePhotosPullConfig
@@ -369,6 +372,7 @@ struct TripData: Codable, Sendable, Equatable {
         case applePhotosSyncedPaths
         case applePhotosUploadedAssetIDs
         case applePhotosPulledAssetIDs
+        case additionalApplePhotosAssetIDs
         case applePhotosAlbumName
         case applePhotosRawMode
         case applePhotosPullConfig
@@ -390,6 +394,7 @@ struct TripData: Codable, Sendable, Equatable {
         self.applePhotosSyncedPaths = try container.decodeIfPresent([String].self, forKey: .applePhotosSyncedPaths) ?? []
         self.applePhotosUploadedAssetIDs = try container.decodeIfPresent([String].self, forKey: .applePhotosUploadedAssetIDs) ?? []
         self.applePhotosPulledAssetIDs = try container.decodeIfPresent([String].self, forKey: .applePhotosPulledAssetIDs) ?? []
+        self.additionalApplePhotosAssetIDs = try container.decodeIfPresent([String].self, forKey: .additionalApplePhotosAssetIDs) ?? []
         self.applePhotosAlbumName = try container.decodeIfPresent(String.self, forKey: .applePhotosAlbumName)
         self.applePhotosRawMode = try container.decodeIfPresent(ApplePhotosRawMode.self, forKey: .applePhotosRawMode) ?? .pairRawWithJpeg
         self.applePhotosPullConfig = try container.decodeIfPresent(ApplePhotosPullConfig.self, forKey: .applePhotosPullConfig) ?? ApplePhotosPullConfig()
