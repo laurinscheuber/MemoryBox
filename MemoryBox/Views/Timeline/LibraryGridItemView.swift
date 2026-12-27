@@ -28,7 +28,7 @@ struct LibraryGridItemView: View {
     @State private var isHovered: Bool = false
 
     private var displayedThumbnail: NSImage? {
-        thumbnail ?? ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 460)
+        thumbnail ?? ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 360)
     }
 
     var body: some View {
@@ -134,11 +134,11 @@ struct LibraryGridItemView: View {
             }
         }
         .task(id: item.id) {
-            if let cached = ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 460) {
+            if let cached = ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 360) {
                 thumbnail = cached
                 return
             }
-            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 460)
+            thumbnail = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 360)
         }
     }
 
