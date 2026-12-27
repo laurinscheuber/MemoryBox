@@ -18,7 +18,6 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
 
     @State private var selection: SidebarDestination? = .timeline
-    @State private var ingestViewModels: [String: IngestViewModel] = [:]
     @State private var quickDropService = QuickDropImportService()
     @State private var isDropTargeted: Bool = false
 
@@ -495,9 +494,14 @@ struct ContentView: View {
 
     private func handleDevicesChanged(_ newDevices: [ConnectedDevice]) {
         let activeIDs = Set(newDevices.map(\.id))
-        ingestViewModels = ingestViewModels.filter { activeIDs.contains($0.key) }
 
-        if case .device(let currentID) = selection, !activeIDs.contains(currentID) {
+        // Only leave the device view automatically if the user explicitly clicked Eject.
+        // For unexpected USB-C/PTP glitches, stay on the device screen and auto-resume when it reconnects.
+        if case .device(let currentID) = selection,
+           !activeIDs.contains(currentID),
+           deviceMonitor.lastUserEjectedDeviceIDs.contains(currentID)
+        {
+            deviceMonitor.clearUserEjectedFlag(for: currentID)
             selection = .timeline
         }
     }
@@ -595,20 +599,52 @@ struct ContentView: View {
             if let device = deviceMonitor.device(for: deviceID) {
                 IngestView(
                     device: device,
-                    viewModel: viewModel(for: deviceID),
+                    viewModel: deviceMonitor.ingestViewModel(for: deviceID),
                     deviceMonitor: deviceMonitor,
                     tripStore: tripStore,
-                    applePhotos: applePhotos
+                    applePhotos: applePhotos,
+                    toastManager: toastManager
                 )
                 .id(deviceID)
             } else {
-                ContentUnavailableView(
-                    "Gerät getrennt",
-                    systemImage: "cable.connector.slash",
-                    description: Text("Das ausgewählte Gerät ist nicht mehr angeschlossen.")
-                )
+                disconnectedDeviceView(deviceID: deviceID)
             }
         }
+    }
+
+    private func disconnectedDeviceView(deviceID: String) -> some View {
+        let name = deviceMonitor.lastKnownDeviceName(for: deviceID)
+        return VStack(spacing: 16) {
+            Image(systemName: "cable.connector.slash")
+                .font(.system(size: 42))
+                .foregroundStyle(resolvedTheme.accent)
+
+            VStack(spacing: 6) {
+                Text("Verbindung zu «\(name)» unterbrochen")
+                    .font(resolvedTheme.sectionTitleFont(size: 20))
+                Text("Deine bisherigen Markierungen (Importieren, Löschen, Überspringen) bleiben vollständig gespeichert. Sobald die Kamera wieder aktiv ist, geht es automatisch genau hier weiter.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 460)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    deviceMonitor.refreshAll()
+                } label: {
+                    Label("Geräte neu suchen", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("Zurück zu Tage") {
+                    selection = .timeline
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
@@ -660,15 +696,6 @@ struct ContentView: View {
             lines.append(contentsOf: report.errors.prefix(4))
         }
         return lines.isEmpty ? "Keine unterstützten Foto-, Video- oder GPX-Dateien gefunden." : lines.joined(separator: "\n")
-    }
-
-    private func viewModel(for deviceID: String) -> IngestViewModel {
-        if let existing = ingestViewModels[deviceID] {
-            return existing
-        }
-        let created = IngestViewModel()
-        ingestViewModels[deviceID] = created
-        return created
     }
 
     private func backupReportTitle(_ report: BackupReport?) -> String {

@@ -17,13 +17,17 @@ private actor ConcurrencyGate {
         self.maxConcurrent = maxConcurrent
     }
 
-    func acquire() async {
+    func acquire(highPriority: Bool = false) async {
         if activeCount < maxConcurrent {
             activeCount += 1
             return
         }
         await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+            if highPriority {
+                waiters.insert(continuation, at: 0)
+            } else {
+                waiters.append(continuation)
+            }
         }
     }
 
@@ -55,8 +59,9 @@ final class ThumbnailService: @unchecked Sendable {
     }()
 
     private let localThumbnailGate = ConcurrencyGate(maxConcurrent: 4)
-    private let ptpThumbnailGate = ConcurrencyGate(maxConcurrent: 2)
-    private let ptpPreviewGate = ConcurrencyGate(maxConcurrent: 1)
+    /// Single serialized USB/PTP gate so Lightbox full downloads and grid thumbnail fetches
+    /// never collide on Nikon/camera PTP firmware and cause session resets.
+    private let ptpBusGate = ConcurrencyGate(maxConcurrent: 1)
 
     private let previewCacheRoot: URL = {
         let url = FileManager.default.temporaryDirectory
@@ -347,9 +352,9 @@ final class ThumbnailService: @unchecked Sendable {
 
         if Task.isCancelled { return nil }
 
-        await ptpThumbnailGate.acquire()
+        await ptpBusGate.acquire(highPriority: false)
         defer {
-            Task { await ptpThumbnailGate.release() }
+            Task { await ptpBusGate.release() }
         }
 
         if Task.isCancelled { return nil }
@@ -419,9 +424,9 @@ final class ThumbnailService: @unchecked Sendable {
             return cachedURL
         }
 
-        await ptpPreviewGate.acquire()
+        await ptpBusGate.acquire(highPriority: true)
         defer {
-            Task { await ptpPreviewGate.release() }
+            Task { await ptpBusGate.release() }
         }
 
         try Task.checkCancellation()

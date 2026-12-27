@@ -13,9 +13,14 @@ final class DeviceMonitorService: NSObject {
     private let browser = ICDeviceBrowser()
     private var ptpDevicesByID: [String: ICCameraDevice] = [:]
     private var ptpFilesByItemID: [String: ICCameraFile] = [:]
+    private var ptpRebuildTasks: [String: Task<Void, Never>] = [:]
     private var volumeScanTasks: [String: Task<Void, Never>] = [:]
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isStarted = false
+
+    @ObservationIgnored private var ingestViewModelsByDeviceID: [String: IngestViewModel] = [:]
+    @ObservationIgnored private var lastKnownDeviceNames: [String: String] = [:]
+    @ObservationIgnored private(set) var lastUserEjectedDeviceIDs: Set<String> = []
 
     override init() {
         super.init()
@@ -44,6 +49,11 @@ final class DeviceMonitorService: NSObject {
         }
         volumeScanTasks.removeAll()
 
+        for task in ptpRebuildTasks.values {
+            task.cancel()
+        }
+        ptpRebuildTasks.removeAll()
+
         for camera in ptpDevicesByID.values {
             if camera.hasOpenSession {
                 camera.requestCloseSession()
@@ -62,6 +72,25 @@ final class DeviceMonitorService: NSObject {
 
     func device(for id: String) -> ConnectedDevice? {
         devices.first { $0.id == id }
+    }
+
+    /// Stable reference-cached `IngestViewModel` per device ID so SwiftUI view redraws
+    /// never mutate `@State` during `body` and brief USB-C/PTP reconnects keep all state intact.
+    func ingestViewModel(for deviceID: String) -> IngestViewModel {
+        if let existing = ingestViewModelsByDeviceID[deviceID] {
+            return existing
+        }
+        let created = IngestViewModel()
+        ingestViewModelsByDeviceID[deviceID] = created
+        return created
+    }
+
+    func lastKnownDeviceName(for deviceID: String) -> String {
+        device(for: deviceID)?.name ?? lastKnownDeviceNames[deviceID] ?? "Kamera"
+    }
+
+    func clearUserEjectedFlag(for deviceID: String) {
+        lastUserEjectedDeviceIDs.remove(deviceID)
     }
 
     func items(for deviceID: String) -> [DeviceMediaItem] {
@@ -95,6 +124,7 @@ final class DeviceMonitorService: NSObject {
     }
 
     func ejectDevice(_ device: ConnectedDevice) {
+        lastUserEjectedDeviceIDs.insert(device.id)
         switch device.transport {
         case .volume:
             guard let volumeURL = device.volumeURL else { return }
@@ -188,8 +218,12 @@ final class DeviceMonitorService: NSObject {
             let ejectable = (values?.volumeIsEjectable ?? false) || (values?.volumeIsRemovable ?? false)
 
             let alreadyTracked = devices.contains { $0.id == deviceID }
+            lastKnownDeviceNames[deviceID] = volumeName
+            lastUserEjectedDeviceIDs.remove(deviceID)
             if let existingIndex = devices.firstIndex(where: { $0.id == deviceID }) {
-                devices[existingIndex].name = volumeName
+                if devices[existingIndex].name != volumeName {
+                    devices[existingIndex].name = volumeName
+                }
             } else {
                 let connected = ConnectedDevice(
                     id: deviceID,
@@ -386,7 +420,19 @@ final class DeviceMonitorService: NSObject {
     }
 
     private func ptpDeviceID(for camera: ICCameraDevice) -> String {
-        let identifier = camera.uuidString ?? camera.persistentIDString ?? camera.name ?? UUID().uuidString
+        let persistent = camera.persistentIDString?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uuid = camera.uuidString?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = camera.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let identifier: String
+        if let persistent, !persistent.isEmpty {
+            identifier = persistent
+        } else if let uuid, !uuid.isEmpty {
+            identifier = uuid
+        } else if let name, !name.isEmpty {
+            identifier = name
+        } else {
+            identifier = "usb-camera"
+        }
         return "ptp:\(identifier)"
     }
 
@@ -413,12 +459,15 @@ final class DeviceMonitorService: NSObject {
         }
 
         let deviceID = ptpDeviceID(for: camera)
+        let displayName = camera.name ?? "USB-Kamera"
         ptpDevicesByID[deviceID] = camera
+        lastKnownDeviceNames[deviceID] = displayName
+        lastUserEjectedDeviceIDs.remove(deviceID)
         camera.delegate = self
 
         let connected = ConnectedDevice(
             id: deviceID,
-            name: camera.name ?? "USB-Kamera",
+            name: displayName,
             transport: .ptp,
             volumeURL: nil,
             dcimURL: nil,
@@ -512,22 +561,40 @@ final class DeviceMonitorService: NSObject {
             return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedDescending
         }
 
-        itemsByDeviceID[deviceID] = builtItems
+        if itemsByDeviceID[deviceID] != builtItems {
+            itemsByDeviceID[deviceID] = builtItems
+        }
         let percent = Int(camera.contentCatalogPercentCompleted)
         setDeviceCataloging(deviceID: deviceID, isCataloging: percent < 100, progress: percent)
+    }
+
+    private func scheduleRebuildPTPItems(for camera: ICCameraDevice, deviceID: String) {
+        ptpRebuildTasks[deviceID]?.cancel()
+        ptpRebuildTasks[deviceID] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self else { return }
+            guard self.ptpDevicesByID[deviceID] != nil else { return }
+            self.rebuildPTPItems(for: camera, deviceID: deviceID)
+        }
     }
 
     // MARK: - Helpers
 
     private func setDeviceCataloging(deviceID: String, isCataloging: Bool, progress: Int) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        devices[idx].isCataloging = isCataloging
-        devices[idx].catalogProgress = progress
+        if devices[idx].isCataloging != isCataloging {
+            devices[idx].isCataloging = isCataloging
+        }
+        if devices[idx].catalogProgress != progress {
+            devices[idx].catalogProgress = progress
+        }
     }
 
     private func removeDevice(id deviceID: String) {
         volumeScanTasks[deviceID]?.cancel()
         volumeScanTasks.removeValue(forKey: deviceID)
+        ptpRebuildTasks[deviceID]?.cancel()
+        ptpRebuildTasks.removeValue(forKey: deviceID)
         devices.removeAll { $0.id == deviceID }
         itemsByDeviceID.removeValue(forKey: deviceID)
         ptpDevicesByID.removeValue(forKey: deviceID)
@@ -608,6 +675,7 @@ extension DeviceMonitorService: ICCameraDeviceDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let id = self.ptpDeviceID(for: camera)
+            self.ptpRebuildTasks[id]?.cancel()
             self.rebuildPTPItems(for: camera, deviceID: id)
             self.setDeviceCataloging(deviceID: id, isCataloging: false, progress: 100)
         }
@@ -617,7 +685,7 @@ extension DeviceMonitorService: ICCameraDeviceDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let id = self.ptpDeviceID(for: camera)
-            self.rebuildPTPItems(for: camera, deviceID: id)
+            self.scheduleRebuildPTPItems(for: camera, deviceID: id)
         }
     }
 
@@ -625,7 +693,7 @@ extension DeviceMonitorService: ICCameraDeviceDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let id = self.ptpDeviceID(for: camera)
-            self.rebuildPTPItems(for: camera, deviceID: id)
+            self.scheduleRebuildPTPItems(for: camera, deviceID: id)
         }
     }
 
@@ -633,7 +701,7 @@ extension DeviceMonitorService: ICCameraDeviceDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let id = self.ptpDeviceID(for: camera)
-            self.rebuildPTPItems(for: camera, deviceID: id)
+            self.scheduleRebuildPTPItems(for: camera, deviceID: id)
         }
     }
 
