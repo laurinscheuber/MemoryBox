@@ -6,12 +6,14 @@ struct IngestView: View {
     let deviceMonitor: DeviceMonitorService
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
+    let toastManager: ToastManager
 
     @Environment(\.memoryBoxTheme) private var theme
 
     @State private var gridColumnCount: Int = 4
     @State private var showingApplePhotosPopover: Bool = false
     @State private var showingClockOffsetPopover: Bool = false
+    @State private var showingArmInstantDeleteAlert: Bool = false
     @State private var clockReferenceRealDate: Date = Date()
     @State private var qualityByGroupID: [String: PhotoQualityMetrics] = [:]
     @State private var burstByGroupID: [String: BurstInfo] = [:]
@@ -34,11 +36,123 @@ struct IngestView: View {
     }
 
     private var lightboxGroup: IngestDisplayGroup? {
-        guard let id = viewModel.lightboxItemID else { return nil }
-        return visibleGroups.first { $0.id == id }
+        viewModel.resolveLightboxGroup(in: visibleGroups)
     }
 
     var body: some View {
+        ingestWithEvents
+            .alert(
+                "Dateien auf «\(viewModel.pendingDeletionBatch?.device.name ?? device.name)» löschen?",
+                isPresented: Binding(
+                    get: { viewModel.pendingDeletionBatch != nil },
+                    set: { if !$0 { viewModel.declinePendingDeletion() } }
+                ),
+                presenting: viewModel.pendingDeletionBatch
+            ) { batch in
+                Button("Nicht löschen", role: .cancel) {
+                    viewModel.declinePendingDeletion()
+                }
+                Button("\(batch.totalDeleteCount) Dateien unwiderruflich löschen", role: .destructive) {
+                    viewModel.confirmPendingDeletion(deviceMonitor: deviceMonitor)
+                }
+            } message: { batch in
+                Text(deletionConfirmationMessage(for: batch))
+            }
+            .alert(
+                immediateDeleteAlertTitle(viewModel.pendingImmediateDeleteGroup),
+                isPresented: Binding(
+                    get: { viewModel.pendingImmediateDeleteGroup != nil },
+                    set: { if !$0 { viewModel.pendingImmediateDeleteGroup = nil } }
+                ),
+                presenting: viewModel.pendingImmediateDeleteGroup
+            ) { group in
+                Button("Abbrechen", role: .cancel) {
+                    viewModel.pendingImmediateDeleteGroup = nil
+                }
+                Button("Direkt löschen", role: .destructive) {
+                    viewModel.pendingImmediateDeleteGroup = nil
+                    performImmediateDelete(group)
+                }
+            } message: { group in
+                Text(immediateDeleteAlertMessage(group))
+            }
+            .alert(
+                "«Direkt löschen» aktivieren?",
+                isPresented: $showingArmInstantDeleteAlert
+            ) {
+                Button("Abbrechen", role: .cancel) {}
+                Button("Direkt löschen aktivieren", role: .destructive) {
+                    viewModel.instantDeleteMode = true
+                    toastManager.show(
+                        "Direkt-Löschen aktiv: «Löschen» (X) löscht ab sofort direkt von «\(device.name)»",
+                        icon: "trash.fill",
+                        style: .warning
+                    )
+                }
+            } message: {
+                Text("Wenn «Direkt löschen» aktiv ist, wird jedes Foto oder Video bei Klick auf «Löschen» oder Taste X sofort und unwiderruflich von «\(device.name)» gelöscht (ohne auf «Aktionen ausführen» zu warten).")
+            }
+            .alert(
+                "Kein Zielordner gewählt",
+                isPresented: $viewModel.needsTargetFolderAlert
+            ) {
+                Button("Abbrechen", role: .cancel) {}
+                Button("Zielordner wählen") {
+                    tripStore.chooseTargetFolder()
+                }
+            } message: {
+                Text("Bitte wähle zuerst einen lokalen Zielordner (z. B. «Südafrika 2026»), in den deine Fotos und Videos importiert werden sollen.")
+            }
+            .alert(
+                reportAlertTitle(viewModel.lastReport),
+                isPresented: Binding(
+                    get: { viewModel.lastReport != nil },
+                    set: { if !$0 { viewModel.lastReport = nil } }
+                ),
+                presenting: viewModel.lastReport
+            ) { _ in
+                Button("OK", role: .cancel) {
+                    viewModel.lastReport = nil
+                }
+            } message: { report in
+                Text(reportAlertMessage(report))
+            }
+    }
+
+    private var ingestWithEvents: some View {
+        ingestMainZStack
+            .onAppear {
+                viewModel.syncDecisions(for: allItems, tripStore: tripStore)
+                viewModel.ensureValidSelection(in: visibleGroups)
+            }
+            .onChange(of: allItems) { _, newItems in
+                viewModel.syncDecisions(for: newItems, tripStore: tripStore)
+                viewModel.ensureValidSelection(in: visibleGroups)
+            }
+            .onChange(of: viewModel.filter) { _, _ in
+                viewModel.ensureValidSelection(in: visibleGroups)
+                if viewModel.resolveLightboxGroup(in: visibleGroups) == nil {
+                    viewModel.closeLightbox()
+                }
+            }
+            .onChange(of: viewModel.groupRawWithJpeg) { _, _ in
+                viewModel.ensureValidSelection(in: visibleGroups)
+                if viewModel.resolveLightboxGroup(in: visibleGroups) == nil {
+                    viewModel.closeLightbox()
+                }
+            }
+            .onKeyboardCommand(
+                enabled: !viewModel.isExecuting
+                    && !viewModel.isDeletingSingleItem
+                    && viewModel.pendingDeletionBatch == nil
+                    && viewModel.pendingImmediateDeleteGroup == nil
+                    && !showingArmInstantDeleteAlert
+            ) { command in
+                handleKeyCommand(command)
+            }
+    }
+
+    private var ingestMainZStack: some View {
         ZStack {
             VStack(spacing: 0) {
                 headerToolbar
@@ -74,16 +188,21 @@ struct IngestView: View {
                     historyStatus: viewModel.historyStatus(for: currentGroup, tripStore: tripStore),
                     isCompareMode: $viewModel.isCompareMode,
                     autoAdvanceOnCull: $viewModel.autoAdvanceOnCull,
+                    isInstantDeleteMode: viewModel.instantDeleteMode,
+                    isDeletingCurrentItem: viewModel.isDeletingSingleItem,
                     deviceMonitor: deviceMonitor,
                     onDecisionChange: { newDecision in
-                        viewModel.setDecision(newDecision, for: currentGroup)
-                        if viewModel.autoAdvanceOnCull {
-                            viewModel.moveSelection(by: 1, in: visibleGroups)
-                        }
+                        applyDecisionOrInstantDelete(newDecision, for: currentGroup)
+                    },
+                    onDeleteImmediately: {
+                        requestImmediateDelete(for: currentGroup)
+                    },
+                    onToggleInstantDeleteMode: {
+                        toggleInstantDeleteMode()
                     },
                     onCompareDecisionChange: { newDecision in
                         if let nextGroup {
-                            viewModel.setDecision(newDecision, for: nextGroup)
+                            applyDecisionOrInstantDelete(newDecision, for: nextGroup)
                         }
                     },
                     onPrevious: {
@@ -93,78 +212,12 @@ struct IngestView: View {
                         viewModel.moveSelection(by: 1, in: visibleGroups)
                     },
                     onClose: {
-                        viewModel.lightboxItemID = nil
-                        viewModel.isCompareMode = false
+                        viewModel.closeLightbox()
                     }
                 )
                 .transition(.opacity)
                 .zIndex(10)
             }
-        }
-        .onAppear {
-            viewModel.syncDecisions(for: allItems, tripStore: tripStore)
-            viewModel.ensureValidSelection(in: visibleGroups)
-        }
-        .onChange(of: allItems) { _, newItems in
-            viewModel.syncDecisions(for: newItems, tripStore: tripStore)
-            viewModel.ensureValidSelection(in: visibleGroups)
-        }
-        .onChange(of: viewModel.filter) { _, _ in
-            viewModel.ensureValidSelection(in: visibleGroups)
-            if let openID = viewModel.lightboxItemID, !visibleGroups.contains(where: { $0.id == openID }) {
-                viewModel.lightboxItemID = nil
-            }
-        }
-        .onChange(of: viewModel.groupRawWithJpeg) { _, _ in
-            viewModel.ensureValidSelection(in: visibleGroups)
-            if let openID = viewModel.lightboxItemID, !visibleGroups.contains(where: { $0.id == openID }) {
-                viewModel.lightboxItemID = nil
-            }
-        }
-        .onKeyboardCommand(enabled: !viewModel.isExecuting && viewModel.pendingDeletionBatch == nil) { command in
-            handleKeyCommand(command)
-        }
-        .alert(
-            "Dateien auf «\(viewModel.pendingDeletionBatch?.device.name ?? device.name)» löschen?",
-            isPresented: Binding(
-                get: { viewModel.pendingDeletionBatch != nil },
-                set: { if !$0 { viewModel.declinePendingDeletion() } }
-            ),
-            presenting: viewModel.pendingDeletionBatch
-        ) { batch in
-            Button("Nicht löschen", role: .cancel) {
-                viewModel.declinePendingDeletion()
-            }
-            Button("\(batch.totalDeleteCount) Dateien unwiderruflich löschen", role: .destructive) {
-                viewModel.confirmPendingDeletion(deviceMonitor: deviceMonitor)
-            }
-        } message: { batch in
-            Text(deletionConfirmationMessage(for: batch))
-        }
-        .alert(
-            "Kein Zielordner gewählt",
-            isPresented: $viewModel.needsTargetFolderAlert
-        ) {
-            Button("Abbrechen", role: .cancel) {}
-            Button("Zielordner wählen") {
-                tripStore.chooseTargetFolder()
-            }
-        } message: {
-            Text("Bitte wähle zuerst einen lokalen Zielordner (z. B. «Südafrika 2026»), in den deine Fotos und Videos importiert werden sollen.")
-        }
-        .alert(
-            reportAlertTitle(viewModel.lastReport),
-            isPresented: Binding(
-                get: { viewModel.lastReport != nil },
-                set: { if !$0 { viewModel.lastReport = nil } }
-            ),
-            presenting: viewModel.lastReport
-        ) { _ in
-            Button("OK", role: .cancel) {
-                viewModel.lastReport = nil
-            }
-        } message: { report in
-            Text(reportAlertMessage(report))
         }
     }
 
@@ -490,6 +543,22 @@ struct IngestView: View {
                     .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
 
                 Button {
+                    toggleInstantDeleteMode()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: viewModel.instantDeleteMode ? "trash.fill" : "trash")
+                        Text("Direkt löschen")
+                    }
+                    .font(.caption.weight(viewModel.instantDeleteMode ? .semibold : .regular))
+                }
+                .buttonStyle(.bordered)
+                .tint(viewModel.instantDeleteMode ? .red : nil)
+                .disabled(viewModel.isExecuting)
+                .help(viewModel.instantDeleteMode
+                    ? "Aktiv: «Löschen» (X) löscht sofort unwiderruflich von der Kamera"
+                    : "Wenn aktiv, löscht «Löschen» (X) Fotos & Videos sofort von der Kamera")
+
+                Button {
                     if let refDate = clockReferenceItem?.captureDate {
                         clockReferenceRealDate = refDate.addingTimeInterval(viewModel.cameraClockOffsetSeconds)
                     } else {
@@ -633,17 +702,18 @@ struct IngestView: View {
                                     quality: qualityByGroupID[group.id],
                                     burstInfo: burstByGroupID[group.id],
                                     isSelected: viewModel.selectedItemID == group.id,
+                                    isInstantDeleteMode: viewModel.instantDeleteMode,
                                     deviceMonitor: deviceMonitor,
                                     onSelectAndPreview: {
-                                        viewModel.selectedItemID = group.id
-                                        viewModel.lightboxItemID = group.id
+                                        viewModel.openLightbox(for: group)
                                     },
                                     onDecisionChange: { newDecision in
-                                        viewModel.selectedItemID = group.id
-                                        viewModel.setDecision(newDecision, for: group)
-                                        if viewModel.autoAdvanceOnCull {
-                                            viewModel.moveSelection(by: 1, in: visibleGroups)
-                                        }
+                                        viewModel.selectGroup(group)
+                                        applyDecisionOrInstantDelete(newDecision, for: group)
+                                    },
+                                    onDeleteImmediately: {
+                                        viewModel.selectGroup(group)
+                                        requestImmediateDelete(for: group)
                                     }
                                 )
                                 .id(group.id)
@@ -671,12 +741,13 @@ struct IngestView: View {
     // MARK: - Shortcut Legend
 
     private var shortcutLegendBar: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             shortcutBadge("← ↑ ↓ →", "Navigieren")
             shortcutBadge("Leertaste", "Grossvorschau")
             shortcutBadge("C", "Vergleichen")
             shortcutBadge("K", "Importieren")
-            shortcutBadge("X", "Löschen")
+            shortcutBadge("X", viewModel.instantDeleteMode ? "Sofort löschen" : "Löschen")
+            shortcutBadge("⌘⌫", "Sofort löschen")
             shortcutBadge("S", "Überspringen")
             Spacer()
         }
@@ -773,8 +844,7 @@ struct IngestView: View {
             return true
         case .escape:
             if isLightboxOpen {
-                viewModel.lightboxItemID = nil
-                viewModel.isCompareMode = false
+                viewModel.closeLightbox()
                 return true
             }
             return false
@@ -788,14 +858,84 @@ struct IngestView: View {
             viewModel.applyDecisionToSelection(.importItem, in: visibleGroups)
             return true
         case .character("x"):
-            viewModel.applyDecisionToSelection(.deleteFromDevice, in: visibleGroups)
-            return true
+            if let group = viewModel.activeTargetGroup(in: visibleGroups) {
+                applyDecisionOrInstantDelete(.deleteFromDevice, for: group)
+                return true
+            }
+            return false
+        case .deleteSelection:
+            if let group = viewModel.activeTargetGroup(in: visibleGroups) {
+                requestImmediateDelete(for: group)
+                return true
+            }
+            return false
         case .character("s"):
             viewModel.applyDecisionToSelection(.skip, in: visibleGroups)
             return true
         default:
             return false
         }
+    }
+
+    // MARK: - Direct Camera Deletion Helpers
+
+    private func toggleInstantDeleteMode() {
+        if viewModel.instantDeleteMode {
+            viewModel.instantDeleteMode = false
+            toastManager.show(
+                "Direkt-Löschen deaktiviert — «Löschen» merkt wieder nur vor",
+                icon: "checkmark.shield",
+                style: .info
+            )
+        } else {
+            showingArmInstantDeleteAlert = true
+        }
+    }
+
+    private func applyDecisionOrInstantDelete(_ decision: IngestDecision, for group: IngestDisplayGroup) {
+        if decision == .deleteFromDevice && viewModel.instantDeleteMode {
+            performImmediateDelete(group)
+            return
+        }
+        viewModel.setDecision(decision, for: group)
+        if viewModel.autoAdvanceOnCull {
+            viewModel.moveSelection(by: 1, in: visibleGroups)
+        }
+    }
+
+    private func requestImmediateDelete(for group: IngestDisplayGroup) {
+        if viewModel.instantDeleteMode {
+            performImmediateDelete(group)
+        } else {
+            viewModel.pendingImmediateDeleteGroup = group
+        }
+    }
+
+    private func performImmediateDelete(_ group: IngestDisplayGroup) {
+        viewModel.deleteGroupImmediately(
+            group,
+            device: device,
+            visibleGroups: visibleGroups,
+            deviceMonitor: deviceMonitor
+        ) { success, message in
+            toastManager.show(
+                message,
+                icon: success ? "trash.fill" : "exclamationmark.triangle.fill",
+                style: success ? .info : .warning
+            )
+        }
+    }
+
+    private func immediateDeleteAlertTitle(_ group: IngestDisplayGroup?) -> String {
+        guard let group else { return "Direkt löschen?" }
+        return group.isRawJpegPair
+            ? "«\(group.primaryItem.filename)» (+ RAW) sofort löschen?"
+            : "«\(group.primaryItem.filename)» sofort löschen?"
+    }
+
+    private func immediateDeleteAlertMessage(_ group: IngestDisplayGroup) -> String {
+        let sizeText = MediaKind.formatFileSize(group.combinedFileSize)
+        return "Diese Datei (\(sizeText)) wird sofort und unwiderruflich direkt von «\(device.name)» gelöscht.\n\nTipp: Aktiviere «Direkt löschen», damit die Taste X künftig ohne Rückfrage direkt löscht."
     }
 
     // MARK: - Alert Copy (Schweizer Hochdeutsch)

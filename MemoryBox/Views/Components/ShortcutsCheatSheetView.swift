@@ -86,7 +86,8 @@ struct ShortcutsCheatSheetView: View {
             icon: "camera",
             items: [
                 ShortcutEntry(keys: ["K"], description: "Zum Importieren markieren (Keep)"),
-                ShortcutEntry(keys: ["X"], description: "Auf Kamera zum Löschen markieren"),
+                ShortcutEntry(keys: ["X"], description: "Zum Löschen vormerken (bzw. direkt löschen)"),
+                ShortcutEntry(keys: ["⌘", "⌫"], description: "Aktuelles Medium sofort von Kamera löschen"),
                 ShortcutEntry(keys: ["S"], description: "Überspringen (Skip)"),
                 ShortcutEntry(keys: ["C"], description: "2-Bild-Direktvergleich in der Lightbox"),
                 ShortcutEntry(keys: ["Leertaste"], description: "Grossvorschau öffnen / Video Play"),

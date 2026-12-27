@@ -8,9 +8,11 @@ struct IngestGridItemView: View {
     var quality: PhotoQualityMetrics? = nil
     var burstInfo: BurstInfo? = nil
     let isSelected: Bool
+    var isInstantDeleteMode: Bool = false
     let deviceMonitor: DeviceMonitorService
     let onSelectAndPreview: () -> Void
     let onDecisionChange: (IngestDecision) -> Void
+    var onDeleteImmediately: (() -> Void)? = nil
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -164,6 +166,34 @@ struct IngestGridItemView: View {
             RoundedRectangle(cornerRadius: theme.style.tileCornerRadius, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: isSelected ? 2.6 : 1.2)
         )
+        .contextMenu {
+            Button {
+                onDecisionChange(.importItem)
+            } label: {
+                Label("Importieren (K)", systemImage: "checkmark.circle")
+            }
+            Button {
+                onDecisionChange(.skip)
+            } label: {
+                Label("Überspringen (S)", systemImage: "minus.circle")
+            }
+            Button {
+                onDecisionChange(.deleteFromDevice)
+            } label: {
+                Label(
+                    isInstantDeleteMode ? "Sofort von Kamera löschen (X)" : "Auf Kamera zum Löschen vormerken (X)",
+                    systemImage: "trash"
+                )
+            }
+            if let onDeleteImmediately {
+                Divider()
+                Button(role: .destructive) {
+                    onDeleteImmediately()
+                } label: {
+                    Label("Sofort von Kamera löschen… (⌘⌫)", systemImage: "trash.fill")
+                }
+            }
+        }
         .task(id: item.id) {
             await loadThumbnail()
         }
@@ -185,10 +215,11 @@ struct IngestGridItemView: View {
 
     private func decisionButton(_ target: IngestDecision) -> some View {
         let active = decision == target
+        let isInstantTrash = (target == .deleteFromDevice && isInstantDeleteMode)
         return Button {
             onDecisionChange(target)
         } label: {
-            Image(systemName: target.systemImage)
+            Image(systemName: isInstantTrash ? "trash.fill" : target.systemImage)
                 .font(.caption)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
@@ -199,7 +230,7 @@ struct IngestGridItemView: View {
                 )
         }
         .buttonStyle(.plain)
-        .help("\(target.label) (\(target.shortcutHint))")
+        .help(isInstantTrash ? "Sofort von Kamera löschen (X)" : "\(target.label) (\(target.shortcutHint))")
     }
 
     private func loadThumbnail() async {

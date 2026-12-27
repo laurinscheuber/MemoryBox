@@ -11,8 +11,12 @@ struct IngestLightboxView: View {
     let historyStatus: DeviceHistoryStatus
     @Binding var isCompareMode: Bool
     @Binding var autoAdvanceOnCull: Bool
+    let isInstantDeleteMode: Bool
+    let isDeletingCurrentItem: Bool
     let deviceMonitor: DeviceMonitorService
     let onDecisionChange: (IngestDecision) -> Void
+    let onDeleteImmediately: () -> Void
+    let onToggleInstantDeleteMode: () -> Void
     let onCompareDecisionChange: ((IngestDecision) -> Void)?
     let onPrevious: () -> Void
     let onNext: () -> Void
@@ -329,6 +333,27 @@ struct IngestLightboxView: View {
                     }
                     .toggleStyle(.checkbox)
                     .help("Nach K / X / S automatisch zur nächsten Aufnahme springen")
+
+                    Button {
+                        onToggleInstantDeleteMode()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isInstantDeleteMode ? "trash.fill" : "trash")
+                            Text("Direkt löschen")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            isInstantDeleteMode ? Color.red.opacity(0.85) : Color.white.opacity(0.14),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(isInstantDeleteMode
+                        ? "Aktiv: «Löschen» (X) löscht sofort unwiderruflich von der Kamera"
+                        : "Einschalten, um mit «Löschen» (X) direkt von der Kamera zu löschen")
                 } else {
                     // Compact overflow menu on narrow screens
                     Menu {
@@ -355,6 +380,9 @@ struct IngestLightboxView: View {
                         Divider()
                         Button { autoAdvanceOnCull.toggle() } label: {
                             Label(autoAdvanceOnCull ? "Auto-Weiter ✓" : "Auto-Weiter", systemImage: "forward.end")
+                        }
+                        Button { onToggleInstantDeleteMode() } label: {
+                            Label(isInstantDeleteMode ? "Direkt löschen ✓" : "Direkt löschen", systemImage: "trash")
                         }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -545,12 +573,29 @@ struct IngestLightboxView: View {
         HStack(spacing: isCompact ? 8 : 12) {
             ForEach(IngestDecision.allCases) { option in
                 let isActive = decision == option
+                let isInstantDeleteOption = (option == .deleteFromDevice && isInstantDeleteMode)
+                let labelText: String = {
+                    if isInstantDeleteOption {
+                        return isCompact ? "Sofort löschen" : "Sofort löschen"
+                    }
+                    return isCompact ? option.shortLabel : option.label
+                }()
                 Button {
-                    onDecisionChange(option)
+                    if isInstantDeleteOption {
+                        onDeleteImmediately()
+                    } else {
+                        onDecisionChange(option)
+                    }
                 } label: {
                     HStack(spacing: isCompact ? 5 : 7) {
-                        Image(systemName: option.systemImage)
-                        Text(option.label)
+                        if isInstantDeleteOption && isDeletingCurrentItem {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .colorScheme(.dark)
+                        } else {
+                            Image(systemName: isInstantDeleteOption ? "trash.fill" : option.systemImage)
+                        }
+                        Text(labelText)
                             .font(isCompact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                             .lineLimit(1)
                         if !isCompact {
@@ -558,22 +603,66 @@ struct IngestLightboxView: View {
                                 .font(.caption2.weight(.bold).monospaced())
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(.white.opacity(isActive ? 0.25 : 0.12), in: RoundedRectangle(cornerRadius: 4))
+                                .background(.white.opacity((isActive || isInstantDeleteOption) ? 0.25 : 0.12), in: RoundedRectangle(cornerRadius: 4))
                         }
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, isCompact ? 10 : 14)
                     .padding(.vertical, isCompact ? 7 : 8)
                     .background(
-                        isActive ? option.tintColor : Color.white.opacity(0.12),
+                        isInstantDeleteOption
+                            ? Color.red.opacity(0.86)
+                            : (isActive ? option.tintColor : Color.white.opacity(0.12)),
                         in: Capsule()
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(isActive ? Color.white.opacity(0.45) : Color.clear, lineWidth: 1)
+                            .strokeBorder((isActive || isInstantDeleteOption) ? Color.white.opacity(0.45) : Color.clear, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(isDeletingCurrentItem)
+            }
+
+            if !isInstantDeleteMode {
+                Divider()
+                    .frame(height: 20)
+                    .overlay(.white.opacity(0.25))
+
+                Button {
+                    onDeleteImmediately()
+                } label: {
+                    HStack(spacing: isCompact ? 4 : 6) {
+                        if isDeletingCurrentItem {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .colorScheme(.dark)
+                        } else {
+                            Image(systemName: "trash.fill")
+                        }
+                        if !isCompact {
+                            Text("Sofort löschen")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Text("⌘⌫")
+                                .font(.caption2.weight(.bold).monospaced())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, isCompact ? 10 : 13)
+                    .padding(.vertical, isCompact ? 7 : 8)
+                    .background(Color.red.opacity(0.55), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.red.opacity(0.75), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isDeletingCurrentItem)
+                .help("Dieses Medium sofort unwiderruflich von der Kamera löschen (⌘⌫)")
             }
         }
         .padding(.horizontal, 10)
