@@ -140,6 +140,7 @@ struct VideoPlayerView: NSViewRepresentable {
         var player: AVPlayer?
         weak var controller: VideoPlaybackController?
         private var lutTask: Task<Void, Never>?
+        private var photoKitLookupTask: Task<Void, Never>?
         private var rateObservation: NSKeyValueObservation?
         private var activePhotoKitRequestID: PHImageRequestID?
 
@@ -178,52 +179,61 @@ struct VideoPlayerView: NSViewRepresentable {
             controller?.attach(nil)
             controller?.setCloudLoading(true, progress: nil, error: nil)
 
-            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else {
-                controller?.setCloudLoading(false, progress: nil, error: "Video wurde in Apple Fotos nicht gefunden.")
-                return
-            }
-
-            let options = PHVideoRequestOptions()
-            options.isNetworkAccessAllowed = true
-            options.deliveryMode = .automatic
-            options.version = .current
-            options.progressHandler = { [weak self] progress, _, _, _ in
-                Task { @MainActor [weak self] in
-                    self?.controller?.setCloudLoading(true, progress: progress, error: nil)
-                }
-            }
-
             let expectedKey = currentSourceKey
-            let delivered = OSAllocatedUnfairLock(initialState: false)
-            let reqID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { [weak self, weak playerView] playerItem, info in
-                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                if isCancelled { return }
-                let shouldHandle = delivered.withLock { already -> Bool in
-                    if already { return false }
-                    already = true
-                    return true
-                }
-                guard shouldHandle else { return }
+            photoKitLookupTask = Task { @MainActor [weak self, weak playerView] in
+                let asset: PHAsset? = await Task.detached(priority: .userInitiated) {
+                    if Task.isCancelled { return nil }
+                    return PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject
+                }.value
 
-                let errorDesc = (info?[PHImageErrorKey] as? Error)?.localizedDescription
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, self.currentSourceKey == expectedKey, let playerView else { return }
-                        self.activePhotoKitRequestID = nil
-                        if let playerItem {
-                            self.controller?.setCloudLoading(false, progress: nil, error: nil)
-                            self.attachPlayerItem(playerItem, applyDLogMLut: applyDLogMLut, into: playerView)
-                        } else {
-                            self.controller?.setCloudLoading(
-                                false,
-                                progress: nil,
-                                error: errorDesc ?? "Video konnte nicht aus iCloud gestreamt werden. Prüfe deine Internetverbindung."
-                            )
+                guard !Task.isCancelled, let self, self.currentSourceKey == expectedKey, let playerView else { return }
+
+                guard let asset else {
+                    self.controller?.setCloudLoading(false, progress: nil, error: "Video wurde in Apple Fotos nicht gefunden.")
+                    return
+                }
+
+                let options = PHVideoRequestOptions()
+                options.isNetworkAccessAllowed = true
+                options.deliveryMode = .automatic
+                options.version = .current
+                options.progressHandler = { [weak self] progress, _, _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.controller?.setCloudLoading(true, progress: progress, error: nil)
+                    }
+                }
+
+                let delivered = OSAllocatedUnfairLock(initialState: false)
+                let reqID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { [weak self, weak playerView] playerItem, info in
+                    let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                    if isCancelled { return }
+                    let shouldHandle = delivered.withLock { already -> Bool in
+                        if already { return false }
+                        already = true
+                        return true
+                    }
+                    guard shouldHandle else { return }
+
+                    let errorDesc = (info?[PHImageErrorKey] as? Error)?.localizedDescription
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self, self.currentSourceKey == expectedKey, let playerView else { return }
+                            self.activePhotoKitRequestID = nil
+                            if let playerItem {
+                                self.controller?.setCloudLoading(false, progress: nil, error: nil)
+                                self.attachPlayerItem(playerItem, applyDLogMLut: applyDLogMLut, into: playerView)
+                            } else {
+                                self.controller?.setCloudLoading(
+                                    false,
+                                    progress: nil,
+                                    error: errorDesc ?? "Video konnte nicht aus iCloud gestreamt werden. Prüfe deine Internetverbindung."
+                                )
+                            }
                         }
                     }
                 }
+                self.activePhotoKitRequestID = reqID
             }
-            activePhotoKitRequestID = reqID
         }
 
         private func attachPlayerItem(_ item: AVPlayerItem, applyDLogMLut: Bool, into playerView: AVPlayerView) {
@@ -265,6 +275,8 @@ struct VideoPlayerView: NSViewRepresentable {
         private func cancelPendingRequests() {
             lutTask?.cancel()
             lutTask = nil
+            photoKitLookupTask?.cancel()
+            photoKitLookupTask = nil
             if let reqID = activePhotoKitRequestID {
                 PHImageManager.default().cancelImageRequest(reqID)
                 activePhotoKitRequestID = nil

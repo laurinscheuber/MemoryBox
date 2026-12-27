@@ -19,6 +19,7 @@ struct ApplePhotosPickerSheetView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var lastAnchorID: String?
     @State private var isLoading: Bool = false
+    @State private var reloadTask: Task<Void, Never>?
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 132, maximum: 175), spacing: 10)
@@ -85,9 +86,12 @@ struct ApplePhotosPickerSheetView: View {
             initializeDefaults()
             applePhotos.refreshAuthorizationStatus()
             if applePhotos.isAuthorized {
-                applePhotos.loadAllAlbums()
+                applePhotos.loadAllAlbums(force: true)
                 reloadCandidates()
             }
+        }
+        .onDisappear {
+            reloadTask?.cancel()
         }
         .onChange(of: queryReloadKey) { _, _ in
             reloadCandidates()
@@ -421,23 +425,33 @@ struct ApplePhotosPickerSheetView: View {
     }
 
     private func reloadCandidates() {
+        reloadTask?.cancel()
         guard applePhotos.isAuthorized else {
             candidates = []
+            isLoading = false
             return
         }
+        let sDate = startDate
+        let eDate = endDate
+        let useFilter = useDateFilter
+        let album = resolvedAlbumFilter
+        let media = mediaFilter
         isLoading = true
-        let results = applePhotos.fetchPickerCandidates(
-            startDate: startDate,
-            endDate: endDate,
-            useDateFilter: useDateFilter,
-            albumFilter: resolvedAlbumFilter,
-            mediaFilter: mediaFilter,
-            tripStore: tripStore
-        )
-        candidates = results
-        let validIDs = Set(results.map(\.id))
-        selectedIDs = selectedIDs.intersection(validIDs)
-        isLoading = false
+        reloadTask = Task {
+            let results = await applePhotos.fetchPickerCandidatesAsync(
+                startDate: sDate,
+                endDate: eDate,
+                useDateFilter: useFilter,
+                albumFilter: album,
+                mediaFilter: media,
+                tripStore: tripStore
+            )
+            guard !Task.isCancelled else { return }
+            candidates = results
+            let validIDs = Set(results.map(\.id))
+            selectedIDs = selectedIDs.intersection(validIDs)
+            isLoading = false
+        }
     }
 
     private func toggleCandidate(_ candidate: ApplePhotosPickerCandidate, extendRange: Bool) {

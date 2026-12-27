@@ -186,14 +186,21 @@ final class ApplePhotosService: NSObject {
     private var cancelRequested = false
     private var uploadTask: Task<Void, Never>?
     private var pullTask: Task<Void, Never>?
+    private var cloudStreamTask: Task<Void, Never>?
+    private var albumLoadTask: Task<Void, Never>?
+    private var pendingCountTask: Task<Void, Never>?
     private var changeDebounceTask: Task<Void, Never>?
     private var isObservingLibrary = false
     private weak var observedTripStore: TripStore?
     private var failedPullAssetIDsThisSession = Set<String>()
     private var lastPullFinishedAt: Date?
+    private var lastAlbumsLoadedAt: Date?
+    private var lastCloudStreamFingerprint: String?
     private var autoSyncPausedUntil: Date?
     private static let autoSyncCooldownSeconds: TimeInterval = 45
     private static let postCancelAutoSyncPauseSeconds: TimeInterval = 600
+    private static let albumReloadMinIntervalSeconds: TimeInterval = 30
+    private nonisolated static let originalFilenameCache = OSAllocatedUnfairLock(initialState: [String: String]())
 
     override init() {
         super.init()
@@ -221,14 +228,16 @@ final class ApplePhotosService: NSObject {
 
     func attachTripStore(_ tripStore: TripStore) {
         observedTripStore = tripStore
+        lastCloudStreamFingerprint = nil
         refreshAuthorizationStatus()
         registerObserverIfPossible()
         let config = tripStore.applePhotosPullConfig
         let hasManualCloudLinks = !tripStore.additionalApplePhotosAssetIDs.isEmpty
 
         if isAuthorized && (tripStore.isDirectApplePhotosStreamMode || hasManualCloudLinks) {
-            refreshCloudStreamItems(tripStore: tripStore)
+            refreshCloudStreamItems(tripStore: tripStore, force: true)
         } else {
+            cloudStreamTask?.cancel()
             tripStore.setCloudStreamItems([])
         }
 
@@ -245,26 +254,94 @@ final class ApplePhotosService: NSObject {
 
     /// Loads lightweight PhotoKit cloud-stream items directly from the configured Apple Photos album/date-range
     /// AND/OR any individually added `additionalApplePhotosAssetIDs` with 0 MB local disk copies.
-    func refreshCloudStreamItems(tripStore: TripStore) {
+    /// Runs completely off `@MainActor` using a single batch high-res library match so even 1,000+ Shared Album
+    /// photos never block the UI thread.
+    func refreshCloudStreamItems(tripStore: TripStore, force: Bool = true) {
         let config = tripStore.applePhotosPullConfig
         let streamFromConfig = config.isConfigured && config.storageMode == .streamDirect
         let manualIDs = tripStore.additionalApplePhotosAssetIDs
 
         guard isAuthorized, (streamFromConfig || !manualIDs.isEmpty) else {
+            cloudStreamTask?.cancel()
+            lastCloudStreamFingerprint = nil
             tripStore.setCloudStreamItems([])
             isLoadingCloudStream = false
             return
         }
 
-        isLoadingCloudStream = true
+        // Snapshot only lightweight value types on @MainActor before moving all PhotoKit XPC work to background
+        var cloudMetaSnapshot: [String: MediaItemMetadata] = [:]
+        for (path, meta) in tripStore.tripData.items where path.hasPrefix("photos://") {
+            cloudMetaSnapshot[path] = meta
+        }
+        let syncFavorites = tripStore.syncFavoritesWithApplePhotos
+        let previousFingerprint = force ? nil : lastCloudStreamFingerprint
+        let targetTripID = tripStore.activeTripID
+        let targetFolderPath = tripStore.targetFolderURL?.path
+
+        cloudStreamTask?.cancel()
+        if force || tripStore.cloudLibraryItems.isEmpty {
+            isLoadingCloudStream = true
+        }
+
+        cloudStreamTask = Task.detached(priority: .userInitiated) { [weak self, weak tripStore] in
+            let buildResult = Self.buildCloudStreamSnapshot(
+                config: config,
+                streamFromConfig: streamFromConfig,
+                manualIDs: manualIDs,
+                cloudMetaSnapshot: cloudMetaSnapshot,
+                syncFavorites: syncFavorites,
+                skipIfFingerprintMatches: previousFingerprint
+            )
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run { [weak self, weak tripStore] in
+                guard let self else { return }
+                self.isLoadingCloudStream = false
+                guard let tripStore,
+                      tripStore.activeTripID == targetTripID,
+                      tripStore.targetFolderURL?.path == targetFolderPath
+                else { return }
+
+                guard let result = buildResult else {
+                    // Fingerprint unchanged (e.g. photoLibraryDidChange fired only for iCloud thumbnail caching)
+                    return
+                }
+                self.lastCloudStreamFingerprint = result.fingerprint
+                if !result.favoritesToImport.isEmpty {
+                    tripStore.applyImportedFavoritesFromApplePhotos(for: result.favoritesToImport)
+                }
+                tripStore.setCloudStreamItems(result.items)
+            }
+        }
+    }
+
+    private struct CloudStreamBuildResult: Sendable {
+        let items: [LibraryMediaItem]
+        let favoritesToImport: [String]
+        let fingerprint: String
+    }
+
+    private nonisolated static func buildCloudStreamSnapshot(
+        config: ApplePhotosPullConfig,
+        streamFromConfig: Bool,
+        manualIDs: [String],
+        cloudMetaSnapshot: [String: MediaItemMetadata],
+        syncFavorites: Bool,
+        skipIfFingerprintMatches: String?
+    ) -> CloudStreamBuildResult? {
         var orderedAssets: [(asset: PHAsset, isFromSharedAlbum: Bool)] = []
         var seenIDs = Set<String>()
 
         if streamFromConfig {
-            for rawAsset in fetchMatchingPullAssets(config: config) {
-                let resolved = config.sourceAlbumIsShared
-                    ? (findHigherResolutionLibraryMatch(for: rawAsset) ?? rawAsset)
-                    : rawAsset
+            let rawAssets = fetchMatchingPullAssetsSync(config: config)
+            // 1 single date-bounded query replaces hundreds of per-asset XPC round-trips!
+            let highResBySharedID: [String: PHAsset] = config.sourceAlbumIsShared
+                ? batchResolveHigherResolutionLibraryMatches(for: rawAssets)
+                : [:]
+
+            for rawAsset in rawAssets {
+                let resolved = highResBySharedID[rawAsset.localIdentifier] ?? rawAsset
                 if seenIDs.insert(resolved.localIdentifier).inserted {
                     orderedAssets.append((resolved, config.sourceAlbumIsShared))
                 }
@@ -282,21 +359,35 @@ final class ApplePhotosService: NSObject {
             }
         }
 
+        // Fast fingerprint check before resolving filenames or building SwiftUI models
+        var fpParts: [String] = []
+        fpParts.reserveCapacity(orderedAssets.count + 2)
+        fpParts.append("\(config.mode.rawValue)|\(config.sourceAlbumIdentifier ?? "")|\(manualIDs.count)")
+        for entry in orderedAssets {
+            let ts = Int(entry.asset.creationDate?.timeIntervalSince1970 ?? 0)
+            fpParts.append("\(entry.asset.localIdentifier):\(ts):\(entry.asset.isFavorite ? 1 : 0)")
+        }
+        let fingerprint = fpParts.joined(separator: ";")
+        if let skipIfFingerprintMatches, skipIfFingerprintMatches == fingerprint {
+            return nil
+        }
+
         var cloudItems: [LibraryMediaItem] = []
         cloudItems.reserveCapacity(orderedAssets.count)
+        var favoritesToImport: [String] = []
 
         for (index, entry) in orderedAssets.enumerated() {
+            if Task.isCancelled { return nil }
             let resolvedAsset = entry.asset
             let defaultCameraLabel = entry.isFromSharedAlbum ? "Apple Fotos (Geteilt)" : "Apple Fotos"
             let assetID = resolvedAsset.localIdentifier
             let relativePath = "photos://\(assetID)"
-            let meta = tripStore.itemMetadata(for: relativePath)
+            let meta = cloudMetaSnapshot[relativePath] ?? MediaItemMetadata()
             let mediaKind: MediaKind = resolvedAsset.mediaType == .video ? .video : .photo
 
-            let primaryResource = Self.selectPrimaryResource(for: resolvedAsset)
-            let rawName = primaryResource?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let cachedName = cachedOriginalFilename(for: resolvedAsset)
             let fallbackExt = mediaKind == .video ? "MOV" : "JPG"
-            let filename = rawName.isEmpty ? "IMG_\(index + 1).\(fallbackExt)" : rawName
+            let filename = cachedName.isEmpty ? "IMG_\(index + 1).\(fallbackExt)" : cachedName
 
             let captureDate = meta.customCaptureDate
                 ?? resolvedAsset.creationDate
@@ -327,8 +418,8 @@ final class ApplePhotosService: NSObject {
             let placeholderURL = URL(string: "memorybox-photos://asset/\(assetID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? UUID().uuidString)")
                 ?? URL(fileURLWithPath: "/\(filename)")
 
-            if resolvedAsset.isFavorite && tripStore.syncFavoritesWithApplePhotos && !meta.isFavorite {
-                tripStore.applyImportedFavoriteFromApplePhotos(for: relativePath)
+            if resolvedAsset.isFavorite && syncFavorites && !meta.isFavorite {
+                favoritesToImport.append(relativePath)
             }
 
             cloudItems.append(
@@ -359,31 +450,113 @@ final class ApplePhotosService: NSObject {
             return lhs.id < rhs.id
         }
 
-        tripStore.setCloudStreamItems(cloudItems)
-        isLoadingCloudStream = false
+        return CloudStreamBuildResult(
+            items: cloudItems,
+            favoritesToImport: favoritesToImport,
+            fingerprint: fingerprint
+        )
+    }
+
+    private nonisolated static func cachedOriginalFilename(for asset: PHAsset) -> String {
+        let id = asset.localIdentifier
+        if let hit = originalFilenameCache.withLock({ $0[id] }) {
+            return hit
+        }
+        let name = selectPrimaryResource(for: asset)?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        originalFilenameCache.withLock { cache in
+            if cache.count > 12_000 {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[id] = name
+        }
+        return name
+    }
+
+    /// Replaces N per-asset SQL queries with 1 single date-bounded library fetch + O(1) timestamp-bucket lookup.
+    private nonisolated static func batchResolveHigherResolutionLibraryMatches(for sharedAssets: [PHAsset]) -> [String: PHAsset] {
+        let datedAssets = sharedAssets.compactMap { asset -> (PHAsset, Date)? in
+            guard let dt = asset.creationDate else { return nil }
+            return (asset, dt)
+        }
+        guard !datedAssets.isEmpty else { return [:] }
+
+        var minDate = datedAssets[0].1
+        var maxDate = datedAssets[0].1
+        for (_, dt) in datedAssets {
+            if dt < minDate { minDate = dt }
+            if dt > maxDate { maxDate = dt }
+        }
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate <= %@",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue,
+            minDate.addingTimeInterval(-3.0) as NSDate,
+            maxDate.addingTimeInterval(3.0) as NSDate
+        )
+        let libraryResult = PHAsset.fetchAssets(with: options)
+        guard libraryResult.count > 0 else { return [:] }
+
+        var buckets: [Int64: [PHAsset]] = [:]
+        buckets.reserveCapacity(min(libraryResult.count, 4096))
+        libraryResult.enumerateObjects { candidate, _, _ in
+            guard let dt = candidate.creationDate else { return }
+            let bucket = Int64(floor(dt.timeIntervalSince1970 / 3.0))
+            buckets[bucket, default: []].append(candidate)
+        }
+
+        var resolvedBySharedID: [String: PHAsset] = [:]
+        for (sharedAsset, date) in datedAssets {
+            let sharedArea = sharedAsset.pixelWidth * sharedAsset.pixelHeight
+            let sharedAspect = sharedAsset.pixelHeight > 0
+                ? Double(sharedAsset.pixelWidth) / Double(sharedAsset.pixelHeight)
+                : 0
+            let centerBucket = Int64(floor(date.timeIntervalSince1970 / 3.0))
+
+            var bestCandidate: PHAsset?
+            var bestArea = sharedArea
+
+            for offset in -1...1 {
+                guard let candidates = buckets[centerBucket + Int64(offset)] else { continue }
+                for candidate in candidates {
+                    guard candidate.mediaType == sharedAsset.mediaType,
+                          candidate.localIdentifier != sharedAsset.localIdentifier,
+                          let candDate = candidate.creationDate,
+                          abs(candDate.timeIntervalSince(date)) <= 2.5
+                    else { continue }
+                    let area = candidate.pixelWidth * candidate.pixelHeight
+                    guard area > bestArea else { continue }
+                    if sharedAspect > 0 && candidate.pixelHeight > 0 {
+                        let candAspect = Double(candidate.pixelWidth) / Double(candidate.pixelHeight)
+                        guard abs(candAspect - sharedAspect) < 0.08 else { continue }
+                    }
+                    bestArea = area
+                    bestCandidate = candidate
+                }
+            }
+            if let bestCandidate {
+                resolvedBySharedID[sharedAsset.localIdentifier] = bestCandidate
+            }
+        }
+
+        return resolvedBySharedID
     }
 
     // MARK: - In-App Apple Photos Timeframe & Album Picker
 
-    /// Queries the user's Apple Photos Library (or a specific album) within a chosen timeframe
-    /// for the interactive in-app media picker sheet.
-    func fetchPickerCandidates(
+    /// Async off-main-thread query for the interactive in-app Apple Photos picker sheet.
+    func fetchPickerCandidatesAsync(
         startDate: Date,
         endDate: Date,
         useDateFilter: Bool,
         albumFilter: ApplePhotosPickerAlbumFilter,
         mediaFilter: ApplePhotosPickerMediaFilter,
         tripStore: TripStore
-    ) -> [ApplePhotosPickerCandidate] {
+    ) async -> [ApplePhotosPickerCandidate] {
         guard isAuthorized else { return [] }
 
-        let cal = Calendar.current
-        let lowerDate = cal.startOfDay(for: min(startDate, endDate))
-        let upperDayStart = cal.startOfDay(for: max(startDate, endDate))
-        let upperDate = cal.date(byAdding: DateComponents(day: 1, second: -1), to: upperDayStart) ?? max(startDate, endDate)
-
-        // Build fast lookup sets of items already present in the active trip
-        var existingAssetIDs = Set<String>(tripStore.additionalApplePhotosAssetIDs)
+        var existingAssetIDs = tripStore.knownApplePhotosAssetIDSnapshot
         var localDatesByDay: [String: [Date]] = [:]
         for item in tripStore.libraryItems {
             if let assetID = item.applePhotosAssetID {
@@ -394,6 +567,35 @@ final class ApplePhotosService: NSObject {
             }
             localDatesByDay[item.dayKey, default: []].append(item.captureDate)
         }
+        let existingSnapshot = existingAssetIDs
+        let localDatesSnapshot = localDatesByDay
+
+        return await Task.detached(priority: .userInitiated) {
+            Self.fetchPickerCandidatesSync(
+                startDate: startDate,
+                endDate: endDate,
+                useDateFilter: useDateFilter,
+                albumFilter: albumFilter,
+                mediaFilter: mediaFilter,
+                existingAssetIDs: existingSnapshot,
+                localDatesByDay: localDatesSnapshot
+            )
+        }.value
+    }
+
+    private nonisolated static func fetchPickerCandidatesSync(
+        startDate: Date,
+        endDate: Date,
+        useDateFilter: Bool,
+        albumFilter: ApplePhotosPickerAlbumFilter,
+        mediaFilter: ApplePhotosPickerMediaFilter,
+        existingAssetIDs: Set<String>,
+        localDatesByDay: [String: [Date]]
+    ) -> [ApplePhotosPickerCandidate] {
+        let cal = Calendar.current
+        let lowerDate = cal.startOfDay(for: min(startDate, endDate))
+        let upperDayStart = cal.startOfDay(for: max(startDate, endDate))
+        let upperDate = cal.date(byAdding: DateComponents(day: 1, second: -1), to: upperDayStart) ?? max(startDate, endDate)
 
         let options = PHFetchOptions()
         var predicates: [NSPredicate] = []
@@ -453,7 +655,6 @@ final class ApplePhotosService: NSObject {
             let kind: MediaKind = asset.mediaType == .video ? .video : .photo
 
             var alreadyPresent = existingAssetIDs.contains(asset.localIdentifier)
-                || tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier)
             if !alreadyPresent, let dayDates = localDatesByDay[dayKey] {
                 alreadyPresent = dayDates.contains { abs($0.timeIntervalSince(captureDate)) <= 2.5 }
             }
@@ -1012,48 +1213,68 @@ final class ApplePhotosService: NSObject {
         return ok
     }
 
-    func loadAllAlbums() {
+    func loadAllAlbums(force: Bool = false) {
         guard isAuthorized else {
+            albumLoadTask?.cancel()
             availableAlbums = []
             regularAlbumOptions = []
             sharedAlbumOptions = []
             return
         }
 
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "localizedTitle", ascending: true)]
+        if !force,
+           let lastLoaded = lastAlbumsLoadedAt,
+           Date().timeIntervalSince(lastLoaded) < Self.albumReloadMinIntervalSeconds,
+           (!regularAlbumOptions.isEmpty || !sharedAlbumOptions.isEmpty)
+        {
+            return
+        }
 
-        let regularResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options)
-        var regularList: [ApplePhotosAlbumOption] = []
-        var names: [String] = []
-        var seenNames = Set<String>()
+        albumLoadTask?.cancel()
+        albumLoadTask = Task.detached(priority: .utility) { [weak self] in
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "localizedTitle", ascending: true)]
 
-        regularResult.enumerateObjects { collection, _, _ in
-            guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty
-            else { return }
-            regularList.append(
-                ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: false)
-            )
-            if seenNames.insert(title).inserted {
-                names.append(title)
+            let regularResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options)
+            var regularList: [ApplePhotosAlbumOption] = []
+            var names: [String] = []
+            var seenNames = Set<String>()
+
+            regularResult.enumerateObjects { collection, _, _ in
+                guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty
+                else { return }
+                regularList.append(
+                    ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: false)
+                )
+                if seenNames.insert(title).inserted {
+                    names.append(title)
+                }
+            }
+
+            let sharedResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: options)
+            var sharedList: [ApplePhotosAlbumOption] = []
+            sharedResult.enumerateObjects { collection, _, _ in
+                guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty
+                else { return }
+                sharedList.append(
+                    ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: true)
+                )
+            }
+
+            guard !Task.isCancelled else { return }
+            let regOut = regularList
+            let sharedOut = sharedList
+            let namesOut = names
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.lastAlbumsLoadedAt = Date()
+                if self.regularAlbumOptions != regOut { self.regularAlbumOptions = regOut }
+                if self.sharedAlbumOptions != sharedOut { self.sharedAlbumOptions = sharedOut }
+                if self.availableAlbums != namesOut { self.availableAlbums = namesOut }
             }
         }
-
-        let sharedResult = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: options)
-        var sharedList: [ApplePhotosAlbumOption] = []
-        sharedResult.enumerateObjects { collection, _, _ in
-            guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty
-            else { return }
-            sharedList.append(
-                ApplePhotosAlbumOption(id: collection.localIdentifier, title: title, isShared: true)
-            )
-        }
-
-        regularAlbumOptions = regularList
-        sharedAlbumOptions = sharedList
-        availableAlbums = names
     }
 
     func cancelCurrentUpload() {
@@ -1233,23 +1454,36 @@ final class ApplePhotosService: NSObject {
 
     func refreshPendingPullCount(tripStore: TripStore) {
         guard isAuthorized, tripStore.targetFolderURL != nil else {
-            pendingPullCount = 0
+            pendingCountTask?.cancel()
+            if pendingPullCount != 0 { pendingPullCount = 0 }
             return
         }
         let config = tripStore.applePhotosPullConfig
         guard config.isConfigured, config.storageMode == .downloadLocal else {
-            pendingPullCount = 0
+            pendingCountTask?.cancel()
+            if pendingPullCount != 0 { pendingPullCount = 0 }
             return
         }
 
-        let assets = fetchMatchingPullAssets(config: config)
-        var pending = 0
-        for asset in assets {
-            if !tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier) {
-                pending += 1
+        let knownIDs = tripStore.knownApplePhotosAssetIDSnapshot
+        pendingCountTask?.cancel()
+        pendingCountTask = Task.detached(priority: .utility) { [weak self] in
+            let assets = Self.fetchMatchingPullAssetsSync(config: config)
+            guard !Task.isCancelled else { return }
+            var pending = 0
+            for asset in assets {
+                if !knownIDs.contains(asset.localIdentifier) {
+                    pending += 1
+                }
+            }
+            let count = pending
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.pendingPullCount != count {
+                    self.pendingPullCount = count
+                }
             }
         }
-        pendingPullCount = pending
     }
 
     func startPullFromApplePhotos(tripStore: TripStore, silent: Bool = false) {
@@ -1848,14 +2082,15 @@ final class ApplePhotosService: NSObject {
 
         changeDebounceTask?.cancel()
         changeDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4.0))
+            try? await Task.sleep(for: .seconds(5.0))
             guard !Task.isCancelled, let self, !self.isBusy else { return }
-            self.loadAllAlbums()
+            self.loadAllAlbums(force: false)
             guard let tripStore = self.observedTripStore else { return }
 
             let config = tripStore.applePhotosPullConfig
             if tripStore.hasAnyCloudStreamSource {
-                self.refreshCloudStreamItems(tripStore: tripStore)
+                // Fingerprint-guarded background check: completely ignores iCloud thumbnail cache churn
+                self.refreshCloudStreamItems(tripStore: tripStore, force: false)
             }
             if config.isConfigured && config.storageMode == .streamDirect {
                 return
@@ -1876,11 +2111,15 @@ final class ApplePhotosService: NSObject {
                 return
             }
 
-            let actionableCount = self.fetchMatchingPullAssets(config: config).filter { asset in
-                !tripStore.isKnownApplePhotosAsset(localIdentifier: asset.localIdentifier)
-                    && !self.failedPullAssetIDsThisSession.contains(asset.localIdentifier)
-            }.count
+            let knownIDs = tripStore.knownApplePhotosAssetIDSnapshot
+            let failedIDs = self.failedPullAssetIDsThisSession
+            let actionableCount = await Task.detached(priority: .utility) {
+                Self.fetchMatchingPullAssetsSync(config: config).filter { asset in
+                    !knownIDs.contains(asset.localIdentifier) && !failedIDs.contains(asset.localIdentifier)
+                }.count
+            }.value
 
+            guard !Task.isCancelled, !self.isBusy else { return }
             if actionableCount > 0 {
                 self.startPullFromApplePhotos(tripStore: tripStore, silent: true)
             }
@@ -1915,12 +2154,16 @@ final class ApplePhotosService: NSObject {
     }
 
     private func fetchMatchingPullAssets(config: ApplePhotosPullConfig) -> [PHAsset] {
+        Self.fetchMatchingPullAssetsSync(config: config)
+    }
+
+    private nonisolated static func fetchMatchingPullAssetsSync(config: ApplePhotosPullConfig) -> [PHAsset] {
         switch config.mode {
         case .disabled:
             return []
 
         case .album:
-            guard let collection = resolvePullAlbumCollection(config: config) else { return [] }
+            guard let collection = resolvePullAlbumCollectionSync(config: config) else { return [] }
             let options = PHFetchOptions()
             options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
             let result = PHAsset.fetchAssets(in: collection, options: options)
@@ -1960,7 +2203,7 @@ final class ApplePhotosService: NSObject {
         }
     }
 
-    private func resolvePullAlbumCollection(config: ApplePhotosPullConfig) -> PHAssetCollection? {
+    private nonisolated static func resolvePullAlbumCollectionSync(config: ApplePhotosPullConfig) -> PHAssetCollection? {
         if let id = config.sourceAlbumIdentifier, !id.isEmpty {
             if let byID = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject {
                 return byID
