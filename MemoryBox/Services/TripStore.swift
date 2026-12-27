@@ -48,6 +48,8 @@ final class TripStore {
 
     private var cachedCustomCoverCandidate: String?
     private var cachedCustomCoverValidURL: URL?
+    private var cachedAutoCoverCandidate: String?
+    private var cachedAutoCoverValidURL: URL?
     private var importedKeySet: Set<String> = []
     private var ignoredKeySet: Set<String> = []
     private var applePhotosSyncedPathSet: Set<String> = []
@@ -184,6 +186,8 @@ final class TripStore {
         guard cloudStreamItems != items else { return }
         cloudStreamItems = items
         rebuildMergedLibraryItems()
+        pinAutoCoverIfNeeded()
+        syncActiveTripCoverCache()
     }
 
     private func rebuildMergedLibraryItems() {
@@ -217,6 +221,18 @@ final class TripStore {
                 continue
             }
             merged.append(cloud)
+        }
+
+        // Deterministic chronological ordering prevents cover & grid jitter between local and cloud loads
+        merged.sort { lhs, rhs in
+            if lhs.captureDate != rhs.captureDate {
+                return lhs.captureDate < rhs.captureDate
+            }
+            let cmp = lhs.filename.localizedStandardCompare(rhs.filename)
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
+            return lhs.id < rhs.id
         }
 
         if libraryItems != merged {
@@ -320,7 +336,7 @@ final class TripStore {
         if favoriteCount != favs { favoriteCount = favs }
         if unsyncedApplePhotosTotalCount != unsynced { unsyncedApplePhotosTotalCount = unsynced }
 
-        // 2. Effective Cover Image (supports local files AND cloud-streamed Apple Photos covers!)
+        // 2. Effective Cover Image (explicit user choice -> pinned auto cover -> keep current valid cover -> deterministic initial fallback)
         let candidateKey = "\(targetFolderURL?.path ?? "")|\(tripData.coverCustomImagePath ?? "")|\(tripData.coverImageRelativePath ?? "")"
         if cachedCustomCoverCandidate != candidateKey {
             cachedCustomCoverCandidate = candidateKey
@@ -335,6 +351,18 @@ final class TripStore {
             }
         }
 
+        let autoCandidateKey = "\(targetFolderURL?.path ?? "")|\(tripData.autoCoverImageRelativePath ?? "")"
+        if cachedAutoCoverCandidate != autoCandidateKey {
+            cachedAutoCoverCandidate = autoCandidateKey
+            let fm = FileManager.default
+            if let autoRel = tripData.autoCoverImageRelativePath, !autoRel.isEmpty, let root = targetFolderURL {
+                let candidateURL = root.appendingPathComponent(autoRel, isDirectory: false)
+                cachedAutoCoverValidURL = fm.fileExists(atPath: candidateURL.path) ? candidateURL : nil
+            } else {
+                cachedAutoCoverValidURL = nil
+            }
+        }
+
         let resolvedCoverURL: URL?
         let resolvedCoverAssetID: String?
 
@@ -343,6 +371,31 @@ final class TripStore {
             resolvedCoverAssetID = explicitAssetID
         } else if let customLocal = cachedCustomCoverValidURL {
             resolvedCoverURL = customLocal
+            resolvedCoverAssetID = nil
+        } else if let pinnedAutoAssetID = tripData.autoCoverApplePhotosAssetID,
+                  !pinnedAutoAssetID.isEmpty,
+                  (libraryItems.isEmpty || libraryItems.contains { $0.applePhotosAssetID == pinnedAutoAssetID })
+        {
+            resolvedCoverURL = nil
+            resolvedCoverAssetID = pinnedAutoAssetID
+        } else if let pinnedAutoLocal = cachedAutoCoverValidURL,
+                  (libraryItems.isEmpty || libraryItems.contains { !$0.isCloudStreamed && $0.url.standardizedFileURL.path == pinnedAutoLocal.standardizedFileURL.path })
+        {
+            resolvedCoverURL = pinnedAutoLocal
+            resolvedCoverAssetID = nil
+        } else if let existingAssetID = effectiveCoverApplePhotosAssetID,
+                  !existingAssetID.isEmpty,
+                  libraryItems.contains(where: { $0.applePhotosAssetID == existingAssetID })
+        {
+            // Keep the already-displayed cover photo stable during imports, favorite toggles, and background refreshes
+            resolvedCoverURL = nil
+            resolvedCoverAssetID = existingAssetID
+        } else if let existingPath = effectiveCoverStandardizedPath,
+                  !existingPath.isEmpty,
+                  let existingURL = effectiveCoverImageURL,
+                  libraryItems.contains(where: { !$0.isCloudStreamed && $0.url.standardizedFileURL.path == existingPath })
+        {
+            resolvedCoverURL = existingURL
             resolvedCoverAssetID = nil
         } else if let fallback = firstFavPhoto ?? firstPhoto ?? libraryItems.first {
             if let assetID = fallback.applePhotosAssetID {
@@ -586,6 +639,13 @@ final class TripStore {
     func setTargetFolder(_ url: URL, persist: Bool = true) {
         flushSaveImmediately()
         targetFolderURL = url
+        cachedCustomCoverCandidate = nil
+        cachedCustomCoverValidURL = nil
+        cachedAutoCoverCandidate = nil
+        cachedAutoCoverValidURL = nil
+        effectiveCoverImageURL = nil
+        effectiveCoverStandardizedPath = nil
+        effectiveCoverApplePhotosAssetID = nil
         localScannedItems = []
         cloudStreamItems = []
         libraryItems = []
@@ -698,8 +758,54 @@ final class TripStore {
     }
 
     func resetTripCoverToAutomatic() {
-        guard tripData.coverImageRelativePath != nil || tripData.coverCustomImagePath != nil || tripData.coverApplePhotosAssetID != nil else { return }
+        let hadAny = tripData.coverImageRelativePath != nil
+            || tripData.coverCustomImagePath != nil
+            || tripData.coverApplePhotosAssetID != nil
+            || tripData.autoCoverImageRelativePath != nil
+            || tripData.autoCoverApplePhotosAssetID != nil
+        guard hadAny else { return }
+        cachedAutoCoverCandidate = nil
+        cachedAutoCoverValidURL = nil
+        effectiveCoverImageURL = nil
+        effectiveCoverStandardizedPath = nil
+        effectiveCoverApplePhotosAssetID = nil
+        tripData.autoCoverImageRelativePath = nil
+        tripData.autoCoverApplePhotosAssetID = nil
         applyTripCover(relativePath: nil, customPath: nil, applePhotosAssetID: nil, undoActionName: "Titelbild zurücksetzen")
+        pinAutoCoverIfNeeded()
+    }
+
+    /// Locks the first automatically chosen cover photo into `trip-data.json` so subsequent imports,
+    /// favorite toggles, or background Apple Photos syncs never randomly change the trip profile photo.
+    func pinAutoCoverIfNeeded() {
+        guard !isScanningLibrary, !hasCustomCoverImage, !libraryItems.isEmpty else { return }
+
+        // Already pinned to a still-valid photo? Keep it untouched.
+        if let autoAssetID = tripData.autoCoverApplePhotosAssetID,
+           !autoAssetID.isEmpty,
+           libraryItems.contains(where: { $0.applePhotosAssetID == autoAssetID })
+        {
+            return
+        }
+        if let autoRel = tripData.autoCoverImageRelativePath,
+           !autoRel.isEmpty,
+           let root = targetFolderURL,
+           FileManager.default.fileExists(atPath: root.appendingPathComponent(autoRel, isDirectory: false).path)
+        {
+            return
+        }
+
+        if let assetID = effectiveCoverApplePhotosAssetID, !assetID.isEmpty {
+            tripData.autoCoverApplePhotosAssetID = assetID
+            tripData.autoCoverImageRelativePath = nil
+            scheduleSave()
+        } else if let coverPath = effectiveCoverStandardizedPath,
+                  let matchedLocal = libraryItems.first(where: { !$0.isCloudStreamed && $0.url.standardizedFileURL.path == coverPath })
+        {
+            tripData.autoCoverImageRelativePath = matchedLocal.relativePath
+            tripData.autoCoverApplePhotosAssetID = nil
+            scheduleSave()
+        }
     }
 
     func syncActiveTripCoverCache() {
@@ -707,8 +813,10 @@ final class TripStore {
               let idx = savedTrips.firstIndex(where: { $0.id == activeTripID })
         else { return }
         let resolvedPath = effectiveCoverImageURL?.path
-        if savedTrips[idx].coverImagePath != resolvedPath {
+        let resolvedAssetID = effectiveCoverApplePhotosAssetID
+        if savedTrips[idx].coverImagePath != resolvedPath || savedTrips[idx].coverApplePhotosAssetID != resolvedAssetID {
             savedTrips[idx].coverImagePath = resolvedPath
+            savedTrips[idx].coverApplePhotosAssetID = resolvedAssetID
             persistSavedTrips()
         }
     }
@@ -991,13 +1099,20 @@ final class TripStore {
             }
         }
 
-        // Preserve custom cover photo across Local <-> Cloud conversion
+        // Preserve custom & pinned auto cover photo across Local <-> Cloud conversion
         if tripData.coverImageRelativePath == oldRelativePath, let linkedAssetID, newRelativePath.hasPrefix("photos://") {
             tripData.coverImageRelativePath = nil
             tripData.coverApplePhotosAssetID = linkedAssetID
         } else if let coverID = tripData.coverApplePhotosAssetID, oldRelativePath == "photos://\(coverID)", !newRelativePath.hasPrefix("photos://") {
             tripData.coverApplePhotosAssetID = nil
             tripData.coverImageRelativePath = newRelativePath
+        }
+        if tripData.autoCoverImageRelativePath == oldRelativePath, let linkedAssetID, newRelativePath.hasPrefix("photos://") {
+            tripData.autoCoverImageRelativePath = nil
+            tripData.autoCoverApplePhotosAssetID = linkedAssetID
+        } else if let autoCoverID = tripData.autoCoverApplePhotosAssetID, oldRelativePath == "photos://\(autoCoverID)", !newRelativePath.hasPrefix("photos://") {
+            tripData.autoCoverApplePhotosAssetID = nil
+            tripData.autoCoverImageRelativePath = newRelativePath
         }
     }
 
@@ -1008,8 +1123,11 @@ final class TripStore {
             applePhotosSyncedPathSet.remove(path)
         }
         tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+        cachedCustomCoverCandidate = nil
+        cachedAutoCoverCandidate = nil
         localScannedItems.removeAll { trashedLocalPaths.contains($0.relativePath) }
         rebuildMergedLibraryItems()
+        pinAutoCoverIfNeeded()
         flushSaveImmediately()
         syncActiveTripCoverCache()
     }
@@ -1321,8 +1439,11 @@ final class TripStore {
                 applePhotosSyncedPathSet.remove(path)
             }
             tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
+            cachedCustomCoverCandidate = nil
+            cachedAutoCoverCandidate = nil
             localScannedItems.removeAll { trashedPaths.contains($0.relativePath) }
             rebuildMergedLibraryItems()
+            pinAutoCoverIfNeeded()
             flushSaveImmediately()
             syncActiveTripCoverCache()
         }
@@ -1396,6 +1517,12 @@ final class TripStore {
                 applePhotosSyncedPathSet.insert(newRelativePath)
                 tripData.applePhotosSyncedPaths = applePhotosSyncedPathSet.sorted()
             }
+            if tripData.coverImageRelativePath == oldRelativePath {
+                tripData.coverImageRelativePath = newRelativePath
+            }
+            if tripData.autoCoverImageRelativePath == oldRelativePath {
+                tripData.autoCoverImageRelativePath = newRelativePath
+            }
         }
 
         if meta.isEmpty {
@@ -1444,8 +1571,9 @@ final class TripStore {
             )
             guard !Task.isCancelled, let self else { return }
             self.localScannedItems = scanned
-            self.rebuildMergedLibraryItems()
             self.isScanningLibrary = false
+            self.rebuildMergedLibraryItems()
+            self.pinAutoCoverIfNeeded()
             self.syncActiveTripCoverCache()
         }
     }

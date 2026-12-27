@@ -6,19 +6,22 @@ struct SavedTrip: Identifiable, Codable, Hashable, Sendable {
     var folderPath: String
     var lastOpenedAt: Date
     var coverImagePath: String?
+    var coverApplePhotosAssetID: String?
 
     init(
         id: UUID = UUID(),
         name: String,
         folderPath: String,
         lastOpenedAt: Date = Date(),
-        coverImagePath: String? = nil
+        coverImagePath: String? = nil,
+        coverApplePhotosAssetID: String? = nil
     ) {
         self.id = id
         self.name = name
         self.folderPath = folderPath
         self.lastOpenedAt = lastOpenedAt
         self.coverImagePath = coverImagePath
+        self.coverApplePhotosAssetID = coverApplePhotosAssetID
     }
 
     var folderURL: URL {
@@ -36,6 +39,7 @@ struct SavedTrip: Identifiable, Codable, Hashable, Sendable {
         case folderPath
         case lastOpenedAt
         case coverImagePath
+        case coverApplePhotosAssetID
     }
 
     init(from decoder: Decoder) throws {
@@ -45,6 +49,7 @@ struct SavedTrip: Identifiable, Codable, Hashable, Sendable {
         self.folderPath = try container.decode(String.self, forKey: .folderPath)
         self.lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt) ?? Date()
         self.coverImagePath = try container.decodeIfPresent(String.self, forKey: .coverImagePath)
+        self.coverApplePhotosAssetID = try container.decodeIfPresent(String.self, forKey: .coverApplePhotosAssetID)
     }
 }
 
@@ -321,6 +326,8 @@ struct TripData: Codable, Sendable, Equatable {
     var coverImageRelativePath: String?
     var coverCustomImagePath: String?
     var coverApplePhotosAssetID: String?
+    var autoCoverImageRelativePath: String?
+    var autoCoverApplePhotosAssetID: String?
     var gpxTracks: [GPXTrackRecord]
 
     init(
@@ -341,6 +348,8 @@ struct TripData: Codable, Sendable, Equatable {
         coverImageRelativePath: String? = nil,
         coverCustomImagePath: String? = nil,
         coverApplePhotosAssetID: String? = nil,
+        autoCoverImageRelativePath: String? = nil,
+        autoCoverApplePhotosAssetID: String? = nil,
         gpxTracks: [GPXTrackRecord] = []
     ) {
         self.version = version
@@ -360,6 +369,8 @@ struct TripData: Codable, Sendable, Equatable {
         self.coverImageRelativePath = coverImageRelativePath
         self.coverCustomImagePath = coverCustomImagePath
         self.coverApplePhotosAssetID = coverApplePhotosAssetID
+        self.autoCoverImageRelativePath = autoCoverImageRelativePath
+        self.autoCoverApplePhotosAssetID = autoCoverApplePhotosAssetID
         self.gpxTracks = gpxTracks
     }
 
@@ -381,6 +392,8 @@ struct TripData: Codable, Sendable, Equatable {
         case coverImageRelativePath
         case coverCustomImagePath
         case coverApplePhotosAssetID
+        case autoCoverImageRelativePath
+        case autoCoverApplePhotosAssetID
         case gpxTracks
     }
 
@@ -403,6 +416,8 @@ struct TripData: Codable, Sendable, Equatable {
         self.coverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .coverImageRelativePath)
         self.coverCustomImagePath = try container.decodeIfPresent(String.self, forKey: .coverCustomImagePath)
         self.coverApplePhotosAssetID = try container.decodeIfPresent(String.self, forKey: .coverApplePhotosAssetID)
+        self.autoCoverImageRelativePath = try container.decodeIfPresent(String.self, forKey: .autoCoverImageRelativePath)
+        self.autoCoverApplePhotosAssetID = try container.decodeIfPresent(String.self, forKey: .autoCoverApplePhotosAssetID)
         self.gpxTracks = try container.decodeIfPresent([GPXTrackRecord].self, forKey: .gpxTracks) ?? []
     }
 }

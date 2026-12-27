@@ -143,7 +143,7 @@ struct SidebarView: View {
     private func tripRow(_ trip: SavedTrip) -> some View {
         let isActive = tripStore.activeTripID == trip.id
         let avatarURL = isActive ? (tripStore.effectiveCoverImageURL ?? trip.coverImageURL) : trip.coverImageURL
-        let avatarAssetID = isActive ? tripStore.effectiveCoverApplePhotosAssetID : nil
+        let avatarAssetID = isActive ? tripStore.effectiveCoverApplePhotosAssetID : trip.coverApplePhotosAssetID
 
         return Button {
             tripStore.selectTrip(trip)

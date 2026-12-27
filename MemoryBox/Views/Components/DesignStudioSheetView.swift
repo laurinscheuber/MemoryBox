@@ -68,7 +68,7 @@ struct DesignStudioSheetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(minWidth: embeddedInSettings ? nil : 680, minHeight: embeddedInSettings ? nil : 640)
         .background(theme.canvasBackground)
-        .task(id: tripStore.effectiveCoverImageURL) {
+        .task(id: tripStore.effectiveCoverKey) {
             await loadCoverPreview()
         }
     }
@@ -238,9 +238,15 @@ struct DesignStudioSheetView: View {
                             ScrollView(.horizontal, showsIndicators: true) {
                                 HStack(spacing: 8) {
                                     ForEach(candidateTripPhotos) { item in
+                                        let isCoverMatch: Bool = {
+                                            if let assetID = item.applePhotosAssetID {
+                                                return tripStore.effectiveCoverApplePhotosAssetID == assetID
+                                            }
+                                            return tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL
+                                        }()
                                         CoverCandidateThumb(
                                             item: item,
-                                            isSelected: tripStore.effectiveCoverImageURL?.standardizedFileURL == item.url.standardizedFileURL,
+                                            isSelected: isCoverMatch,
                                             accent: theme.accent
                                         ) {
                                             tripStore.setTripCoverItem(item)
@@ -536,6 +542,14 @@ struct DesignStudioSheetView: View {
     }
 
     private func loadCoverPreview() async {
+        if let assetID = tripStore.effectiveCoverApplePhotosAssetID, !assetID.isEmpty {
+            if let sharp = await ThumbnailService.shared.loadPhotoKitFullPhoto(assetID: assetID, maxPixelSize: 640) {
+                coverPreviewImage = sharp
+            } else {
+                coverPreviewImage = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: 480)
+            }
+            return
+        }
         guard let url = tripStore.effectiveCoverImageURL else {
             coverPreviewImage = nil
             return
@@ -585,7 +599,7 @@ private struct CoverCandidateThumb: View {
         }
         .buttonStyle(.plain)
         .task(id: item.id) {
-            thumb = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind, maxPixelSize: 180)
+            thumb = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 180)
         }
     }
 }

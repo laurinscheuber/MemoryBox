@@ -348,6 +348,17 @@ final class ApplePhotosService: NSObject {
             )
         }
 
+        cloudItems.sort { lhs, rhs in
+            if lhs.captureDate != rhs.captureDate {
+                return lhs.captureDate < rhs.captureDate
+            }
+            let cmp = lhs.filename.localizedStandardCompare(rhs.filename)
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
+            return lhs.id < rhs.id
+        }
+
         tripStore.setCloudStreamItems(cloudItems)
         isLoadingCloudStream = false
     }
