@@ -135,7 +135,7 @@ struct DaySectionView: View {
 
     private var dayHeaderCard: some View {
         let meta = currentMeta
-        let unsyncedDayItems = tripStore.unsyncedApplePhotosItems(from: dayGroup.items)
+        let unsyncedDayCount = tripStore.unsyncedApplePhotosCount(forDayKey: dayGroup.dayKey)
         let allDaySelected = !dayGroup.items.isEmpty && dayGroup.items.allSatisfy { selectedIDs.contains($0.id) }
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -306,13 +306,13 @@ struct DaySectionView: View {
 
                     Divider()
 
-                    if unsyncedDayItems.isEmpty {
+                    if unsyncedDayCount == 0 {
                         Label("Alle in Apple Fotos synchronisiert", systemImage: "checkmark.icloud.fill")
                     } else {
                         Button {
                             applePhotos.startLibraryUpload(items: dayGroup.items, tripStore: tripStore)
                         } label: {
-                            Label("In Apple Fotos hochladen (\(unsyncedDayItems.count))", systemImage: "icloud.and.arrow.up")
+                            Label("In Apple Fotos hochladen (\(unsyncedDayCount))", systemImage: "icloud.and.arrow.up")
                         }
                         .disabled(applePhotos.isUploading)
                     }

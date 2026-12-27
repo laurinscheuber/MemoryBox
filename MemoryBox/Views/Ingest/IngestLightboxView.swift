@@ -88,6 +88,23 @@ struct IngestLightboxView: View {
         .task(id: group.id) {
             await loadPreview()
         }
+        .onChange(of: showHistogramHUD) { _, enabled in
+            guard enabled,
+                  histogramData == nil,
+                  let img = displayImage,
+                  let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            else { return }
+            let expectedID = item.id
+            Task.detached(priority: .utility) {
+                let input = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                let hist = QualityAnalysisService.computeHistogram(for: input)
+                await MainActor.run {
+                    if self.item.id == expectedID && self.showHistogramHUD {
+                        self.histogramData = hist
+                    }
+                }
+            }
+        }
         .onChange(of: showFocusPeaking) { _, enabled in
             guard enabled,
                   let img = displayImage,
@@ -720,23 +737,46 @@ struct IngestLightboxView: View {
             case .photo:
                 if let thumb = await ThumbnailService.shared.loadThumbnail(for: sourceURL, kind: .photo) {
                     displayImage = thumb
-                    histogramData = QualityAnalysisService.computeHistogram(for: thumb)
                 }
-                async let metricsTask = QualityAnalysisService.shared.analyzePhoto(at: sourceURL)
                 isLoadingFullPreview = true
                 let full = await ThumbnailService.shared.loadFullPhoto(for: sourceURL)
-                let metrics = await metricsTask
                 guard !Task.isCancelled else { return }
                 isLoadingFullPreview = false
-                qualityMetrics = metrics
                 if let full {
                     displayImage = full
-                    histogramData = QualityAnalysisService.computeHistogram(for: full)
-                    if showFocusPeaking {
-                        focusPeakingImage = QuickEditService.focusPeakingOverlay(for: full)
+                    if showHistogramHUD,
+                       let cg = full.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    {
+                        let expectedID = item.id
+                        Task.detached(priority: .utility) {
+                            let input = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                            let hist = QualityAnalysisService.computeHistogram(for: input)
+                            await MainActor.run {
+                                if self.item.id == expectedID && self.showHistogramHUD {
+                                    self.histogramData = hist
+                                }
+                            }
+                        }
+                    }
+                    if showFocusPeaking,
+                       let cg = full.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    {
+                        let expectedID = item.id
+                        Task.detached(priority: .userInitiated) {
+                            let input = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                            let overlayCG = QuickEditService.focusPeakingOverlay(for: input)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                            await MainActor.run {
+                                if self.item.id == expectedID && self.showFocusPeaking, let overlayCG {
+                                    self.focusPeakingImage = NSImage(cgImage: overlayCG, size: NSSize(width: overlayCG.width, height: overlayCG.height))
+                                }
+                            }
+                        }
                     }
                 } else if displayImage == nil {
                     previewError = "Vorschau für «\(item.filename)» konnte nicht geladen werden."
+                }
+                if showHistogramHUD {
+                    qualityMetrics = await QualityAnalysisService.shared.analyzePhoto(at: sourceURL)
                 }
             }
             return

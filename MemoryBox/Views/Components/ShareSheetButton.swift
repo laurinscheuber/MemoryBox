@@ -138,7 +138,7 @@ struct ApplePhotosSettingsPopover: View {
     @State private var showingConfirmDownloadLocalAlert: Bool = false
 
     private var unsyncedCount: Int {
-        tripStore.unsyncedApplePhotosItems(from: tripStore.libraryItems).count
+        tripStore.unsyncedApplePhotosTotalCount
     }
 
     private var pullConfig: ApplePhotosPullConfig {
@@ -222,9 +222,9 @@ struct ApplePhotosSettingsPopover: View {
                 .controlSize(.small)
             } else {
                 Button {
-                    applePhotos.loadAllAlbums()
+                    applePhotos.loadAllAlbums(force: true)
                     if tripStore.isDirectApplePhotosStreamMode {
-                        applePhotos.refreshCloudStreamItems(tripStore: tripStore)
+                        applePhotos.refreshCloudStreamItems(tripStore: tripStore, force: true)
                     } else {
                         applePhotos.refreshPendingPullCount(tripStore: tripStore)
                     }
@@ -360,7 +360,7 @@ struct ApplePhotosSettingsPopover: View {
                     .controlSize(.regular)
                     .disabled(!pullConfig.isConfigured || tripStore.targetFolderURL == nil || applePhotos.isBusy)
 
-                    let lowResCount = applePhotos.lowResolutionPhotos(in: tripStore).count
+                    let lowResCount = tripStore.lowResolutionLocalPhotoCount
                     if lowResCount > 0 {
                         Button {
                             applePhotos.repairLowResolutionPhotos(tripStore: tripStore)
@@ -514,6 +514,18 @@ struct ApplePhotosSettingsPopover: View {
                     }
                     .buttonStyle(.bordered)
                     .help("Apple Fotos öffnen")
+                }
+
+                if !tripStore.localLibraryItems.isEmpty {
+                    ShareSheetButton(
+                        items: { tripStore.localLibraryItems.map(\.url) },
+                        disabled: tripStore.localLibraryItems.isEmpty
+                    ) {
+                        Label("Lokale Medien in Geteiltes Album teilen…", systemImage: "person.2.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Öffnet das macOS-Teilen-Menü (inkl. Geteilte Alben), da Apple direkten API-Upload in Geteilte Alben sperrt.")
                 }
             }
         }

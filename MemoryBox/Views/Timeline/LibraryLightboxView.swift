@@ -17,6 +17,7 @@ private enum LightboxInspectorTab: String, CaseIterable, Identifiable {
 
 struct LibraryLightboxView: View {
     let item: LibraryMediaItem
+    var adjacentItems: [LibraryMediaItem] = []
     let index: Int
     let totalCount: Int
     let tripStore: TripStore
@@ -33,6 +34,9 @@ struct LibraryLightboxView: View {
     @State private var histogramData: ImageHistogramData?
     @State private var qualityMetrics: PhotoQualityMetrics?
     @State private var isLoadingPhoto: Bool = false
+    @State private var histogramTask: Task<Void, Never>?
+    @State private var qualityTask: Task<Void, Never>?
+    @State private var prefetchTask: Task<Void, Never>?
 
     // Pro Lightbox HUD toggles
     @State private var isLoupe100Active: Bool = false
@@ -126,6 +130,14 @@ struct LibraryLightboxView: View {
         .onChange(of: showInspectorPanel) { _, isShown in
             if !isShown {
                 KeyboardFocusHelper.resignTextFocus()
+            } else {
+                loadQualityMetricsIfNeeded()
+            }
+        }
+        .onChange(of: showHistogramHUD) { _, isShown in
+            if isShown {
+                computeHistogramInBackground()
+                loadQualityMetricsIfNeeded()
             }
         }
         .onChange(of: editDraft) { _, newEdit in
@@ -134,6 +146,11 @@ struct LibraryLightboxView: View {
         }
         .onChange(of: showFocusPeaking) { _, enabled in
             updateFocusPeakingOverlay(enabled: enabled)
+        }
+        .onDisappear {
+            histogramTask?.cancel()
+            qualityTask?.cancel()
+            prefetchTask?.cancel()
         }
         .onKeyboardCommand(enabled: true) { command in
             handleLocalLightboxShortcuts(command)
@@ -1129,24 +1146,76 @@ struct LibraryLightboxView: View {
         let draft = editDraft
         if draft.isIdentity {
             editedDisplayImage = base
-            histogramData = QualityAnalysisService.computeHistogram(for: base)
+            if showHistogramHUD { computeHistogramInBackground() }
             if showFocusPeaking { updateFocusPeakingOverlay(enabled: true) }
             return
         }
         guard let baseCG = base.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let needsHistogram = showHistogramHUD
         Task.detached(priority: .userInitiated) {
             let inputNS = NSImage(cgImage: baseCG, size: NSSize(width: baseCG.width, height: baseCG.height))
             let rendered = QuickEditService.applyEdits(draft, to: inputNS)
             let renderedCG = rendered.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            let hist = QualityAnalysisService.computeHistogram(for: rendered)
+            let hist = needsHistogram ? QualityAnalysisService.computeHistogram(for: rendered) : nil
             await MainActor.run {
                 if let renderedCG {
                     self.editedDisplayImage = NSImage(cgImage: renderedCG, size: NSSize(width: renderedCG.width, height: renderedCG.height))
                 }
-                self.histogramData = hist
+                if let hist {
+                    self.histogramData = hist
+                }
                 if self.showFocusPeaking {
                     self.updateFocusPeakingOverlay(enabled: true)
                 }
+            }
+        }
+    }
+
+    private func computeHistogramInBackground() {
+        histogramTask?.cancel()
+        guard showHistogramHUD,
+              let target = editedDisplayImage ?? rawFullImage,
+              let cg = target.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else { return }
+        let expectedID = item.id
+        histogramTask = Task.detached(priority: .utility) {
+            let input = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            let hist = QualityAnalysisService.computeHistogram(for: input)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self.item.id == expectedID && self.showHistogramHUD {
+                    self.histogramData = hist
+                }
+            }
+        }
+    }
+
+    private func loadQualityMetricsIfNeeded() {
+        guard qualityMetrics == nil,
+              item.mediaKind == .photo,
+              !item.isCloudStreamed,
+              (showHistogramHUD || showInspectorPanel)
+        else { return }
+        qualityTask?.cancel()
+        let url = item.url
+        let expectedID = item.id
+        qualityTask = Task {
+            let metrics = await QualityAnalysisService.shared.analyzePhoto(at: url)
+            guard !Task.isCancelled else { return }
+            if item.id == expectedID {
+                qualityMetrics = metrics
+            }
+        }
+    }
+
+    private func startNeighborPrefetch() {
+        prefetchTask?.cancel()
+        let neighbors = adjacentItems.filter { $0.mediaKind == .photo }
+        guard !neighbors.isEmpty else { return }
+        prefetchTask = Task(priority: .utility) {
+            for neighbor in neighbors {
+                if Task.isCancelled { break }
+                await ThumbnailService.shared.prefetchFullPhoto(for: neighbor)
             }
         }
     }
@@ -1171,8 +1240,9 @@ struct LibraryLightboxView: View {
     }
 
     private func loadMedia() async {
-        rawFullImage = nil
-        editedDisplayImage = nil
+        histogramTask?.cancel()
+        qualityTask?.cancel()
+        prefetchTask?.cancel()
         focusPeakingImage = nil
         histogramData = nil
         qualityMetrics = nil
@@ -1184,35 +1254,45 @@ struct LibraryLightboxView: View {
         applyDLogMLut = false
         editDraft = tripStore.editState(for: item.relativePath)
 
-        guard item.mediaKind == .photo else { return }
-        if let thumb = await ThumbnailService.shared.loadThumbnail(for: item) {
-            rawFullImage = thumb
-            rerenderEditedPreview()
-        }
-
-        if item.isCloudStreamed {
-            isLoadingPhoto = true
-            let highRes = await ThumbnailService.shared.loadFullPhoto(for: item)
-            guard !Task.isCancelled else { return }
-            isLoadingPhoto = false
-            if let highRes {
-                rawFullImage = highRes
-                rerenderEditedPreview()
-            }
+        guard item.mediaKind == .photo else {
+            rawFullImage = nil
+            editedDisplayImage = nil
+            startNeighborPrefetch()
             return
         }
 
-        async let metricsTask = QualityAnalysisService.shared.analyzePhoto(at: item.url)
+        // Frame-0 instant hit when already prefetched in RAM!
+        if let cachedFull = ThumbnailService.shared.cachedFullPhoto(for: item) {
+            rawFullImage = cachedFull
+            rerenderEditedPreview()
+            loadQualityMetricsIfNeeded()
+            startNeighborPrefetch()
+            return
+        }
+
+        // Show cached grid thumbnail immediately while full-res loads in background
+        if let cachedThumb = ThumbnailService.shared.cachedThumbnail(for: item, maxPixelSize: 360) {
+            rawFullImage = cachedThumb
+            editedDisplayImage = cachedThumb
+        } else {
+            rawFullImage = nil
+            editedDisplayImage = nil
+            if let thumb = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 360) {
+                guard !Task.isCancelled else { return }
+                rawFullImage = thumb
+                rerenderEditedPreview()
+            }
+        }
 
         isLoadingPhoto = true
         let highRes = await ThumbnailService.shared.loadFullPhoto(for: item)
-        let metrics = await metricsTask
         guard !Task.isCancelled else { return }
         isLoadingPhoto = false
-        qualityMetrics = metrics
         if let highRes {
             rawFullImage = highRes
             rerenderEditedPreview()
         }
+        loadQualityMetricsIfNeeded()
+        startNeighborPrefetch()
     }
 }

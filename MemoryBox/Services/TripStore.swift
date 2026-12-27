@@ -40,7 +40,9 @@ final class TripStore {
     private(set) var favoriteCount: Int = 0
     private(set) var totalPhotoCount: Int = 0
     private(set) var totalVideoCount: Int = 0
+    private(set) var lowResolutionLocalPhotoCount: Int = 0
     private(set) var unsyncedApplePhotosTotalCount: Int = 0
+    private(set) var unsyncedApplePhotosCountByDayKey: [String: Int] = [:]
     private(set) var filterInvalidationToken: Int = 0
 
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -55,6 +57,7 @@ final class TripStore {
     private var applePhotosSyncedPathSet: Set<String> = []
     private var applePhotosUploadedAssetIDSet: Set<String> = []
     private var applePhotosPulledAssetIDSet: Set<String> = []
+    private var additionalApplePhotosAssetIDSet: Set<String> = []
     private var saveDebounceTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var terminateObserver: NSObjectProtocol?
@@ -131,15 +134,24 @@ final class TripStore {
     }
 
     func isManuallyAddedCloudAsset(_ assetID: String) -> Bool {
-        tripData.additionalApplePhotosAssetIDs.contains(assetID)
+        additionalApplePhotosAssetIDSet.contains(assetID)
+    }
+
+    var knownApplePhotosAssetIDSnapshot: Set<String> {
+        applePhotosUploadedAssetIDSet
+            .union(applePhotosPulledAssetIDSet)
+            .union(additionalApplePhotosAssetIDSet)
+    }
+
+    func unsyncedApplePhotosCount(forDayKey dayKey: String) -> Int {
+        unsyncedApplePhotosCountByDayKey[dayKey] ?? 0
     }
 
     @discardableResult
     func addAdditionalApplePhotosAssetIDs(_ ids: [String]) -> Int {
-        var existing = Set(tripData.additionalApplePhotosAssetIDs)
         var newlyAdded: [String] = []
         for id in ids where !id.isEmpty {
-            if existing.insert(id).inserted {
+            if additionalApplePhotosAssetIDSet.insert(id).inserted {
                 newlyAdded.append(id)
             }
         }
@@ -159,6 +171,7 @@ final class TripStore {
         let toRemove = Set(ids)
         let actuallyRemoved = tripData.additionalApplePhotosAssetIDs.filter { toRemove.contains($0) }
         guard !actuallyRemoved.isEmpty else { return 0 }
+        additionalApplePhotosAssetIDSet.subtract(toRemove)
         tripData.additionalApplePhotosAssetIDs.removeAll { toRemove.contains($0) }
         cloudStreamItems.removeAll { item in
             if let assetID = item.applePhotosAssetID, toRemove.contains(assetID) {
@@ -178,6 +191,7 @@ final class TripStore {
 
     func clearAdditionalApplePhotosAssetIDs() {
         guard !tripData.additionalApplePhotosAssetIDs.isEmpty else { return }
+        additionalApplePhotosAssetIDSet.removeAll()
         tripData.additionalApplePhotosAssetIDs = []
         flushSaveImmediately()
     }
@@ -249,10 +263,17 @@ final class TripStore {
         var cameras = Set<String>()
         var photos = 0
         var videos = 0
+        var lowResLocal = 0
 
         for item in libraryItems {
             if item.mediaKind == .photo {
                 photos += 1
+                if !item.isCloudStreamed && !item.isRaw {
+                    let maxDim = max(item.exif.width ?? 0, item.exif.height ?? 0)
+                    if maxDim > 0 && maxDim <= 640 {
+                        lowResLocal += 1
+                    }
+                }
             } else {
                 videos += 1
             }
@@ -307,6 +328,7 @@ final class TripStore {
         if availableCameraModels != sortedCameras { availableCameraModels = sortedCameras }
         if totalPhotoCount != photos { totalPhotoCount = photos }
         if totalVideoCount != videos { totalVideoCount = videos }
+        if lowResolutionLocalPhotoCount != lowResLocal { lowResolutionLocalPhotoCount = lowResLocal }
 
         rebuildMetadataCaches()
     }
@@ -315,6 +337,7 @@ final class TripStore {
         // 1. Favorites & unsynced Apple Photos counts (pure RAM scan, microsecond-fast)
         var favs = 0
         var unsynced = 0
+        var unsyncedByDay: [String: Int] = [:]
         var firstFavPhoto: LibraryMediaItem?
         var firstPhoto: LibraryMediaItem?
         let skipRaw = tripData.applePhotosRawMode == .skipRaw
@@ -329,12 +352,14 @@ final class TripStore {
             if !item.isCloudStreamed && !applePhotosSyncedPathSet.contains(item.relativePath) {
                 if !(skipRaw && item.mediaKind == .photo && item.isRaw) {
                     unsynced += 1
+                    unsyncedByDay[item.dayKey, default: 0] += 1
                 }
             }
         }
 
         if favoriteCount != favs { favoriteCount = favs }
         if unsyncedApplePhotosTotalCount != unsynced { unsyncedApplePhotosTotalCount = unsynced }
+        if unsyncedApplePhotosCountByDayKey != unsyncedByDay { unsyncedApplePhotosCountByDayKey = unsyncedByDay }
 
         // 2. Effective Cover Image (explicit user choice -> pinned auto cover -> keep current valid cover -> deterministic initial fallback)
         let candidateKey = "\(targetFolderURL?.path ?? "")|\(tripData.coverCustomImagePath ?? "")|\(tripData.coverImageRelativePath ?? "")"
@@ -896,6 +921,7 @@ final class TripStore {
         applePhotosSyncedPathSet = Set(tripData.applePhotosSyncedPaths)
         applePhotosUploadedAssetIDSet = Set(tripData.applePhotosUploadedAssetIDs)
         applePhotosPulledAssetIDSet = Set(tripData.applePhotosPulledAssetIDs)
+        additionalApplePhotosAssetIDSet = Set(tripData.additionalApplePhotosAssetIDs)
         rebuildMetadataCaches()
     }
 
@@ -955,7 +981,7 @@ final class TripStore {
     func isKnownApplePhotosAsset(localIdentifier: String) -> Bool {
         applePhotosUploadedAssetIDSet.contains(localIdentifier)
             || applePhotosPulledAssetIDSet.contains(localIdentifier)
-            || tripData.additionalApplePhotosAssetIDs.contains(localIdentifier)
+            || additionalApplePhotosAssetIDSet.contains(localIdentifier)
     }
 
     func recordApplePhotosSynced(relativePaths: [String], uploadedAssetIDs: [String] = []) {
@@ -1043,6 +1069,25 @@ final class TripStore {
         guard !meta.isFavorite else { return }
         meta.isFavorite = true
         storeItemMetadata(meta, for: relativePath)
+    }
+
+    /// Batch variant: imports many Apple Photos favorites in a single `tripData` mutation so
+    /// `rebuildMetadataCaches()` runs once instead of hundreds of times.
+    func applyImportedFavoritesFromApplePhotos(for relativePaths: [String]) {
+        guard !relativePaths.isEmpty else { return }
+        var updatedItems = tripData.items
+        var changed = false
+        for path in relativePaths {
+            var meta = updatedItems[path] ?? MediaItemMetadata()
+            if !meta.isFavorite {
+                meta.isFavorite = true
+                updatedItems[path] = meta
+                changed = true
+            }
+        }
+        guard changed else { return }
+        tripData.items = updatedItems
+        scheduleSave()
     }
 
     func unsyncedApplePhotosItems(from items: [LibraryMediaItem]) -> [LibraryMediaItem] {

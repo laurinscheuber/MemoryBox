@@ -255,8 +255,19 @@ struct TimelineView: View {
 
                 if let currentItem = lightboxItem {
                     let currentIndex = flattenedVisibleItems.firstIndex(where: { $0.id == currentItem.id }) ?? 0
+                    let neighbors: [LibraryMediaItem] = {
+                        var list: [LibraryMediaItem] = []
+                        if currentIndex + 1 < flattenedVisibleItems.count {
+                            list.append(flattenedVisibleItems[currentIndex + 1])
+                        }
+                        if currentIndex - 1 >= 0 {
+                            list.append(flattenedVisibleItems[currentIndex - 1])
+                        }
+                        return list
+                    }()
                     LibraryLightboxView(
                         item: currentItem,
+                        adjacentItems: neighbors,
                         index: currentIndex,
                         totalCount: flattenedVisibleItems.count,
                         tripStore: tripStore,
@@ -750,7 +761,7 @@ struct TimelineView: View {
             let isStream = tripStore.isDirectApplePhotosStreamMode
             let unsynced = tripStore.unsyncedApplePhotosTotalCount
             let pendingPull = applePhotos.pendingPullCount
-            let lowRes = applePhotos.lowResolutionPhotos(in: tripStore).count
+            let lowRes = tripStore.lowResolutionLocalPhotoCount
             let badgeCount = isStream ? 0 : (pendingPull > 0 ? pendingPull : (lowRes > 0 ? lowRes : unsynced))
             HStack(spacing: 5) {
                 Image(systemName: isStream ? "icloud.fill" : (pendingPull > 0 ? "icloud.and.arrow.down" : (unsynced > 0 ? "icloud.and.arrow.up" : "checkmark.icloud")))
