@@ -6,6 +6,7 @@ final class SettingsCoordinator {
     var selectedTab: MemoryBoxSettingsTab = .design
     private(set) var openRequestToken: Int = 0
     var showingShortcutsOverlay: Bool = false
+    var showingApplePhotosPicker: Bool = false
     private(set) var requestedDestination: SidebarDestination?
     private(set) var destinationRequestToken: Int = 0
     private(set) var searchFocusRequestToken: Int = 0
@@ -95,6 +96,12 @@ struct MemoryBoxApp: App {
                     tripStore.chooseTargetFolder()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
+
+                Button("Aus Apple Fotos hinzufügen…") {
+                    settingsCoordinator.showingApplePhotosPicker = true
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(tripStore.targetFolderURL == nil)
 
                 Button("Bibliothek & Geräte aktualisieren") {
                     tripStore.scanLibrary()

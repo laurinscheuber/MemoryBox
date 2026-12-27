@@ -18,6 +18,7 @@ struct CommandPaletteView: View {
     @Binding var selection: SidebarDestination?
     let onOpenExport: () -> Void
     let onOpenShortcuts: () -> Void
+    let onOpenApplePhotosPicker: () -> Void
     let onDismiss: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
@@ -115,6 +116,14 @@ struct CommandPaletteView: View {
             subtitle: "? oder ⌘/ · Alle Shortcuts für Grid, Lightbox & Ingest",
             icon: "keyboard"
         ) { onOpenShortcuts() })
+
+        list.append(CommandPaletteAction(
+            id: "act-add-from-photos",
+            category: "Apple Fotos",
+            title: "Weitere Fotos aus Apple Fotos hinzufügen (Zeitraum / Album)…",
+            subtitle: "⇧⌘I · Mediathek nach Datum oder Album durchsuchen",
+            icon: "photo.badge.plus"
+        ) { onOpenApplePhotosPicker() })
 
         list.append(CommandPaletteAction(
             id: "act-fav-sync",

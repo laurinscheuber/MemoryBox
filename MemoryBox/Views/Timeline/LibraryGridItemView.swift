@@ -20,6 +20,7 @@ struct LibraryGridItemView: View {
     let onOpen: () -> Void
     let onSetAsTripCover: () -> Void
     var onTrash: (() -> Void)? = nil
+    var onRemoveFromTrip: (() -> Void)? = nil
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -104,6 +105,14 @@ struct LibraryGridItemView: View {
                     NSWorkspace.shared.open(photosURL)
                 } label: {
                     Label("In Apple Fotos öffnen", systemImage: "photo.on.rectangle.angled")
+                }
+                if let onRemoveFromTrip {
+                    Divider()
+                    Button(role: .destructive) {
+                        onRemoveFromTrip()
+                    } label: {
+                        Label("Aus dieser Reise entfernen", systemImage: "minus.circle")
+                    }
                 }
             } else {
                 Button {

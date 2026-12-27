@@ -34,6 +34,15 @@ struct ContentView: View {
                     .tint(resolvedTheme.accent)
                     .preferredColorScheme(resolvedTheme.preferredColorScheme)
             }
+            .sheet(isPresented: $settingsCoordinator.showingApplePhotosPicker) {
+                ApplePhotosPickerSheetView(
+                    tripStore: tripStore,
+                    applePhotos: applePhotos
+                )
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+            }
             .onChange(of: quickDropService.lastReport?.id) { _, _ in
                 handleQuickDropToast()
             }
@@ -241,6 +250,7 @@ struct ContentView: View {
                 selection: $selection,
                 onOpenExport: { showingExportSheet = true },
                 onOpenShortcuts: { settingsCoordinator.showingShortcutsOverlay = true },
+                onOpenApplePhotosPicker: { settingsCoordinator.showingApplePhotosPicker = true },
                 onDismiss: { showingCommandPalette = false }
             )
             .padding(.top, 56)
@@ -274,6 +284,13 @@ struct ContentView: View {
             } label: {
                 Label("Design & Titelbild…", systemImage: "paintpalette")
             }
+
+            Button {
+                settingsCoordinator.showingApplePhotosPicker = true
+            } label: {
+                Label("Aus Apple Fotos hinzufügen… (⇧⌘I)", systemImage: "photo.badge.plus")
+            }
+            .disabled(tripStore.targetFolderURL == nil)
 
             Button {
                 showingExportSheet = true
@@ -398,6 +415,27 @@ struct ContentView: View {
         }
         applePhotos.onFavoritesSyncCompleted = { outcome in
             handleFavoritesSyncOutcome(outcome)
+        }
+        applePhotos.onManualAddCompleted = { count, mode in
+            guard count > 0 else { return }
+            if mode == .streamDirect {
+                toastManager.show(
+                    "\(count) \(count == 1 ? "Medium" : "Medien") als iCloud-Stream hinzugefügt (~0 MB lokal)",
+                    icon: "icloud.fill",
+                    style: .success,
+                    actionTitle: "Rückgängig",
+                    action: {
+                        undoManager?.undo()
+                        applePhotos.refreshCloudStreamItems(tripStore: tripStore)
+                    }
+                )
+            } else {
+                toastManager.show(
+                    "\(count) \(count == 1 ? "Medium" : "Medien") in voller Auflösung geladen",
+                    icon: "arrow.down.to.line",
+                    style: .success
+                )
+            }
         }
         themeManager.updateActiveTripCover(
             tripStore.effectiveCoverImageURL,
@@ -533,7 +571,8 @@ struct ContentView: View {
                 searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: false,
                 onOpenMap: { selection = .map },
-                onOpenExport: { showingExportSheet = true }
+                onOpenExport: { showingExportSheet = true },
+                onOpenApplePhotosPicker: { settingsCoordinator.showingApplePhotosPicker = true }
             )
         case .favorites:
             TimelineView(
@@ -544,7 +583,8 @@ struct ContentView: View {
                 searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: true,
                 onOpenMap: { selection = .map },
-                onOpenExport: { showingExportSheet = true }
+                onOpenExport: { showingExportSheet = true },
+                onOpenApplePhotosPicker: { settingsCoordinator.showingApplePhotosPicker = true }
             )
         case .map:
             TripMapView(

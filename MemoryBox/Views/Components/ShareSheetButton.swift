@@ -130,7 +130,9 @@ struct ApplePhotosSettingsPopover: View {
     let tripStore: TripStore
     let applePhotos: ApplePhotosService
     var showBulkUploadAction: Bool = true
+    var onOpenMediaPicker: (() -> Void)? = nil
 
+    @Environment(\.dismiss) private var dismiss
     @State private var customAlbumName: String = ""
     @State private var showingConvertToPhotosSheet: Bool = false
     @State private var showingConfirmDownloadLocalAlert: Bool = false
@@ -240,6 +242,19 @@ struct ApplePhotosSettingsPopover: View {
 
     private var pullFromPhotosSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let onOpenMediaPicker, tripStore.targetFolderURL != nil {
+                Button {
+                    dismiss()
+                    onOpenMediaPicker()
+                } label: {
+                    Label("Weitere Fotos nach Zeitraum / Album hinzufügen…", systemImage: "photo.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(!applePhotos.isAuthorized)
+            }
+
             Label("Apple-Fotos-Quelle für diese Reise", systemImage: "icloud.and.arrow.down")
                 .font(.subheadline.weight(.semibold))
 

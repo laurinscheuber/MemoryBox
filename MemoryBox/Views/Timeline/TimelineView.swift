@@ -10,6 +10,7 @@ struct TimelineView: View {
     let favoritesOnlyMode: Bool
     let onOpenMap: () -> Void
     let onOpenExport: () -> Void
+    let onOpenApplePhotosPicker: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
     @Environment(\.undoManager) private var undoManager
@@ -773,7 +774,8 @@ struct TimelineView: View {
             ApplePhotosSettingsPopover(
                 tripStore: tripStore,
                 applePhotos: applePhotos,
-                showBulkUploadAction: true
+                showBulkUploadAction: true,
+                onOpenMediaPicker: onOpenApplePhotosPicker
             )
         }
         .help("Apple-Fotos Zwei-Wege-Sync & Qualität verwalten")
@@ -781,6 +783,14 @@ struct TimelineView: View {
 
     private var timelineActionsMenu: some View {
         Menu {
+            Button {
+                onOpenApplePhotosPicker()
+            } label: {
+                Label("Aus Apple Fotos hinzufügen… (⇧⌘I)", systemImage: "photo.badge.plus")
+            }
+
+            Divider()
+
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     isSelectionMode.toggle()
@@ -873,6 +883,13 @@ struct TimelineView: View {
                                 mediaFilter = .all
                             }
                             .buttonStyle(.borderedProminent)
+                        } else if tripStore.libraryItems.isEmpty {
+                            Button {
+                                onOpenApplePhotosPicker()
+                            } label: {
+                                Label("Fotos aus Apple Fotos hinzufügen…", systemImage: "photo.badge.plus")
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
                     }
                     .padding(36)
@@ -953,10 +970,13 @@ struct TimelineView: View {
                                     },
                                     onTrashItem: { item in
                                         if selectedItemIDs.contains(item.id) && selectedLibraryItems.count > 1 {
-                                            pendingTrashItems = selectedLibraryItems
+                                            pendingTrashItems = selectedLibraryItems.filter { !$0.isCloudStreamed }
                                         } else {
                                             pendingTrashItems = [item]
                                         }
+                                    },
+                                    onRemoveCloudItem: { item in
+                                        removeManuallyLinkedCloudItems([item])
                                     }
                                 )
                                 .id(group.dayKey)
@@ -1469,19 +1489,26 @@ struct TimelineView: View {
             return true
 
         case .deleteSelection:
-            let targets = activeGridTargetItems.filter { !$0.isCloudStreamed }
-            if targets.isEmpty {
-                if !activeGridTargetItems.isEmpty {
-                    toastManager.show(
-                        "Direkt gestreamte Medien werden in Apple Fotos verwaltet",
-                        icon: "icloud",
-                        style: .info
-                    )
-                    return true
-                }
-                return false
+            let targets = activeGridTargetItems
+            guard !targets.isEmpty else { return false }
+            let localTargets = targets.filter { !$0.isCloudStreamed }
+            let manualCloudTargets = targets.filter { item in
+                guard let assetID = item.applePhotosAssetID else { return false }
+                return tripStore.isManuallyAddedCloudAsset(assetID)
             }
-            pendingTrashItems = targets
+            if !localTargets.isEmpty {
+                pendingTrashItems = localTargets
+                return true
+            }
+            if !manualCloudTargets.isEmpty {
+                removeManuallyLinkedCloudItems(manualCloudTargets)
+                return true
+            }
+            toastManager.show(
+                "Album-verknüpfte Medien werden in Apple Fotos verwaltet",
+                icon: "icloud",
+                style: .info
+            )
             return true
 
         case .character("f"):
@@ -1567,6 +1594,29 @@ struct TimelineView: View {
         scrollToTargetID = nextID
     }
 
+    private func removeManuallyLinkedCloudItems(_ items: [LibraryMediaItem]) {
+        let ids = items.compactMap(\.applePhotosAssetID)
+        guard !ids.isEmpty else { return }
+        let removed = tripStore.removeAdditionalApplePhotosAssetIDs(ids)
+        let targetRelPaths = Set(items.map(\.id))
+        selectedItemIDs.subtract(targetRelPaths)
+        if let currentLightbox = lightboxItemID, targetRelPaths.contains(currentLightbox) {
+            lightboxItemID = nil
+        }
+        if removed > 0 {
+            toastManager.show(
+                removed == 1 ? "1 Medium aus dieser Reise entfernt" : "\(removed) Medien aus dieser Reise entfernt",
+                icon: "minus.circle.fill",
+                style: .info,
+                actionTitle: "Rückgängig",
+                action: {
+                    undoManager?.undo()
+                    applePhotos.refreshCloudStreamItems(tripStore: tripStore)
+                }
+            )
+        }
+    }
+
     private func performConfirmedTrash() {
         let targets = pendingTrashItems
         pendingTrashItems = []
@@ -1628,12 +1678,16 @@ struct TimelineView: View {
             return true
         case .deleteSelection:
             if let current = lightboxItem {
-                if current.isCloudStreamed {
-                    toastManager.show(
-                        "Direkt gestreamte Medien werden in Apple Fotos verwaltet",
-                        icon: "icloud",
-                        style: .info
-                    )
+                if let assetID = current.applePhotosAssetID {
+                    if tripStore.isManuallyAddedCloudAsset(assetID) {
+                        removeManuallyLinkedCloudItems([current])
+                    } else {
+                        toastManager.show(
+                            "Album-verknüpfte Medien werden in Apple Fotos verwaltet",
+                            icon: "icloud",
+                            style: .info
+                        )
+                    }
                     return true
                 }
                 pendingTrashItems = [current]

@@ -20,6 +20,7 @@ struct DaySectionView: View {
     let onOpenItem: (LibraryMediaItem) -> Void
     let onSetAsTripCover: (LibraryMediaItem) -> Void
     let onTrashItem: (LibraryMediaItem) -> Void
+    let onRemoveCloudItem: (LibraryMediaItem) -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -80,6 +81,12 @@ struct DaySectionView: View {
                             }
                             return coverPath != nil && coverPath == item.url.path
                         }()
+                        let removeHandler: (() -> Void)? = {
+                            if let assetID = item.applePhotosAssetID, tripStore.isManuallyAddedCloudAsset(assetID) {
+                                return { onRemoveCloudItem(item) }
+                            }
+                            return nil
+                        }()
                         LibraryGridItemView(
                             item: item,
                             isFavorite: itemMeta.isFavorite,
@@ -114,7 +121,8 @@ struct DaySectionView: View {
                             },
                             onTrash: {
                                 onTrashItem(item)
-                            }
+                            },
+                            onRemoveFromTrip: removeHandler
                         )
                         .id(item.id)
                     }

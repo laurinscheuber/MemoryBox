@@ -30,6 +30,7 @@ struct ShortcutsCheatSheetView: View {
                 ShortcutEntry(keys: ["⌘", "3"], description: "Ansicht: Interaktive Reisekarte"),
                 ShortcutEntry(keys: ["⌘", "F"], description: "In Reise suchen (Ort, Titel, Notiz)"),
                 ShortcutEntry(keys: ["⌘", "E"], description: "Reise exportieren (PDF / Web / Reel)"),
+                ShortcutEntry(keys: ["⇧", "⌘", "I"], description: "Aus Apple Fotos hinzufügen (Zeitraum)"),
                 ShortcutEntry(keys: ["⌘", "O"], description: "Reiseordner hinzufügen"),
                 ShortcutEntry(keys: ["⌘", "R"], description: "Bibliothek & Geräte aktualisieren"),
                 ShortcutEntry(keys: ["⌘", "Z"], description: "Rückgängig (⇧⌘Z Wiederholen)"),
