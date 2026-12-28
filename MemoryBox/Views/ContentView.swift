@@ -42,6 +42,25 @@ struct ContentView: View {
                 .tint(resolvedTheme.accent)
                 .preferredColorScheme(resolvedTheme.preferredColorScheme)
             }
+            .sheet(isPresented: $settingsCoordinator.showingCleanupSheet) {
+                LibraryCleanupSheetView(
+                    tripStore: tripStore,
+                    applePhotos: applePhotos,
+                    toastManager: toastManager
+                )
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+            }
+            .sheet(isPresented: $settingsCoordinator.showingStatsSheet) {
+                TripStatsSheetView(tripStore: tripStore) { dayKey in
+                    selection = .timeline
+                    settingsCoordinator.scrollToDay(dayKey)
+                }
+                .environment(\.memoryBoxTheme, resolvedTheme)
+                .tint(resolvedTheme.accent)
+                .preferredColorScheme(resolvedTheme.preferredColorScheme)
+            }
             .onChange(of: quickDropService.lastReport?.id) { _, _ in
                 handleQuickDropToast()
             }
@@ -191,6 +210,18 @@ struct ContentView: View {
                 shortcutsOverlay
             }
 
+            if let slideshow = settingsCoordinator.slideshowRequest {
+                SlideshowView(
+                    request: slideshow,
+                    tripStore: tripStore,
+                    onClose: {
+                        settingsCoordinator.slideshowRequest = nil
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(50)
+            }
+
             if let toast = toastManager.currentToast {
                 VStack {
                     Spacer()
@@ -246,10 +277,12 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 updateService: updateService,
+                settingsCoordinator: settingsCoordinator,
                 selection: $selection,
                 onOpenExport: { showingExportSheet = true },
                 onOpenShortcuts: { settingsCoordinator.showingShortcutsOverlay = true },
                 onOpenApplePhotosPicker: { settingsCoordinator.showingApplePhotosPicker = true },
+                onRunBatchGPSGeocode: { runBatchGPSGeocode() },
                 onDismiss: { showingCommandPalette = false }
             )
             .padding(.top, 56)
@@ -288,6 +321,32 @@ struct ContentView: View {
                 settingsCoordinator.showingApplePhotosPicker = true
             } label: {
                 Label("Aus Apple Fotos hinzufügen… (⇧⌘I)", systemImage: "photo.badge.plus")
+            }
+            .disabled(tripStore.targetFolderURL == nil)
+
+            Button {
+                if !tripStore.chronologicalDayGroups.isEmpty {
+                    settingsCoordinator.slideshowRequest = SlideshowRequest(
+                        title: tripStore.targetFolderName,
+                        days: tripStore.chronologicalDayGroups
+                    )
+                }
+            } label: {
+                Label("Diashow starten (⇧⌘P)", systemImage: "play.rectangle.fill")
+            }
+            .disabled(tripStore.libraryItems.isEmpty)
+
+            Button {
+                settingsCoordinator.showingCleanupSheet = true
+            } label: {
+                Label("Aufräumen: Serien & Unscharfe…", systemImage: "sparkles")
+            }
+            .disabled(tripStore.totalPhotoCount == 0)
+
+            Button {
+                settingsCoordinator.showingStatsSheet = true
+            } label: {
+                Label("Reise-Statistik & Kameras…", systemImage: "chart.bar.xaxis")
             }
             .disabled(tripStore.targetFolderURL == nil)
 
@@ -478,6 +537,9 @@ struct ContentView: View {
     }
 
     private func handleGlobalKeyCommand(_ command: KeyCommand) -> Bool {
+        if settingsCoordinator.slideshowRequest != nil {
+            return false
+        }
         if settingsCoordinator.showingShortcutsOverlay {
             if command == .escape || command == .character("?") {
                 settingsCoordinator.showingShortcutsOverlay = false
@@ -490,6 +552,25 @@ struct ContentView: View {
             return true
         }
         return false
+    }
+
+    private func runBatchGPSGeocode() {
+        Task {
+            let count = await tripStore.autoFillAllDaysFromPhotoGPS()
+            if count > 0 {
+                toastManager.show(
+                    "\(count) \(count == 1 ? "Tag" : "Tage") automatisch aus Foto-GPS verortet",
+                    icon: "mappin.and.ellipse",
+                    style: .success
+                )
+            } else {
+                toastManager.show(
+                    "Alle Tage mit Foto-GPS sind bereits verortet",
+                    icon: "checkmark.circle",
+                    style: .info
+                )
+            }
+        }
     }
 
     private func handleDevicesChanged(_ newDevices: [ConnectedDevice]) {
@@ -572,6 +653,7 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 toastManager: toastManager,
+                settingsCoordinator: settingsCoordinator,
                 searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: false,
                 onOpenMap: { selection = .map },
@@ -584,6 +666,7 @@ struct ContentView: View {
                 applePhotos: applePhotos,
                 themeManager: themeManager,
                 toastManager: toastManager,
+                settingsCoordinator: settingsCoordinator,
                 searchFocusToken: settingsCoordinator.searchFocusRequestToken,
                 favoritesOnlyMode: true,
                 onOpenMap: { selection = .map },

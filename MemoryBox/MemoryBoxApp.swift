@@ -3,13 +3,33 @@ import SwiftUI
 @MainActor
 @Observable
 final class SettingsCoordinator {
+    private static let gridTileWidthDefaultsKey = "MemoryBox.gridTileWidth.v1"
+
     var selectedTab: MemoryBoxSettingsTab = .design
     private(set) var openRequestToken: Int = 0
     var showingShortcutsOverlay: Bool = false
     var showingApplePhotosPicker: Bool = false
+    var showingCleanupSheet: Bool = false
+    var showingStatsSheet: Bool = false
+    var slideshowRequest: SlideshowRequest?
+    var gridTileWidth: Double = {
+        let saved = UserDefaults.standard.double(forKey: SettingsCoordinator.gridTileWidthDefaultsKey)
+        return (108...290).contains(saved) ? saved : 192
+    }() {
+        didSet {
+            let clamped = min(290, max(108, gridTileWidth))
+            if clamped != gridTileWidth {
+                gridTileWidth = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.gridTileWidthDefaultsKey)
+        }
+    }
     private(set) var requestedDestination: SidebarDestination?
     private(set) var destinationRequestToken: Int = 0
     private(set) var searchFocusRequestToken: Int = 0
+    private(set) var requestedScrollToDayKey: String?
+    private(set) var scrollToDayToken: Int = 0
 
     func open(tab: MemoryBoxSettingsTab) {
         selectedTab = tab
@@ -23,6 +43,23 @@ final class SettingsCoordinator {
 
     func requestSearchFocus() {
         searchFocusRequestToken &+= 1
+    }
+
+    func scrollToDay(_ dayKey: String) {
+        requestedScrollToDayKey = dayKey
+        scrollToDayToken &+= 1
+    }
+
+    func zoomInGrid() {
+        gridTileWidth = min(290, gridTileWidth + 28)
+    }
+
+    func zoomOutGrid() {
+        gridTileWidth = max(108, gridTileWidth - 28)
+    }
+
+    func resetGridZoom() {
+        gridTileWidth = 192
     }
 }
 
@@ -129,6 +166,46 @@ struct MemoryBoxApp: App {
                     settingsCoordinator.navigate(to: .map)
                 }
                 .keyboardShortcut("3", modifiers: [.command])
+
+                Divider()
+
+                Button("Diashow starten (Kino-Modus)") {
+                    if !tripStore.chronologicalDayGroups.isEmpty {
+                        settingsCoordinator.slideshowRequest = SlideshowRequest(
+                            title: tripStore.targetFolderName,
+                            days: tripStore.chronologicalDayGroups
+                        )
+                    }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(tripStore.libraryItems.isEmpty)
+
+                Button("Bibliothek aufräumen (Serien & Unscharfe)…") {
+                    settingsCoordinator.showingCleanupSheet = true
+                }
+                .disabled(tripStore.totalPhotoCount == 0)
+
+                Button("Reise-Statistik & Kameras…") {
+                    settingsCoordinator.showingStatsSheet = true
+                }
+                .disabled(tripStore.targetFolderURL == nil)
+
+                Divider()
+
+                Button("Kacheln vergrössern") {
+                    settingsCoordinator.zoomInGrid()
+                }
+                .keyboardShortcut("+", modifiers: [.command])
+
+                Button("Kacheln verkleinern") {
+                    settingsCoordinator.zoomOutGrid()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+
+                Button("Kachelgrösse zurücksetzen") {
+                    settingsCoordinator.resetGridZoom()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
 
                 Divider()
 

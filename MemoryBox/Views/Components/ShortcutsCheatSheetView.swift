@@ -31,6 +31,8 @@ struct ShortcutsCheatSheetView: View {
                 ShortcutEntry(keys: ["⌘", "F"], description: "In Reise suchen (Ort, Titel, Notiz)"),
                 ShortcutEntry(keys: ["⌘", "E"], description: "Reise exportieren (PDF / Web / Reel)"),
                 ShortcutEntry(keys: ["⇧", "⌘", "I"], description: "Aus Apple Fotos hinzufügen (Zeitraum)"),
+                ShortcutEntry(keys: ["⇧", "⌘", "P"], description: "Diashow starten (Kino-Modus)"),
+                ShortcutEntry(keys: ["⌘", "+ / -"], description: "Kacheln vergrössern / verkleinern (⌘0 Reset)"),
                 ShortcutEntry(keys: ["⌘", "O"], description: "Reiseordner hinzufügen"),
                 ShortcutEntry(keys: ["⌘", "R"], description: "Bibliothek & Geräte aktualisieren"),
                 ShortcutEntry(keys: ["⌘", "Z"], description: "Rückgängig (⇧⌘Z Wiederholen)"),

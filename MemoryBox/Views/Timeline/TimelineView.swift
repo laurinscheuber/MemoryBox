@@ -6,6 +6,7 @@ struct TimelineView: View {
     let applePhotos: ApplePhotosService
     let themeManager: ThemeManager
     let toastManager: ToastManager
+    @Bindable var settingsCoordinator: SettingsCoordinator
     let searchFocusToken: Int
     let favoritesOnlyMode: Bool
     let onOpenMap: () -> Void
@@ -179,6 +180,12 @@ struct TimelineView: View {
                 lightboxItemID = nil
                 isSearchFieldFocused = true
             }
+            .onChange(of: settingsCoordinator.scrollToDayToken) { _, _ in
+                if let targetDay = settingsCoordinator.requestedScrollToDayKey {
+                    collapsedDayKeys.remove(targetDay)
+                    scrollToTargetID = targetDay
+                }
+            }
             .onChange(of: filterRefreshKey) { _, _ in
                 refreshFilteredGroups()
             }
@@ -189,7 +196,7 @@ struct TimelineView: View {
                 resetTripViewState()
             }
             .animation(.spring(duration: 0.22, bounce: 0.12), value: isSelectionMode || selectedItemIDs.count >= 2)
-            .onKeyboardCommand(enabled: tripStore.targetFolderURL != nil) { command in
+            .onKeyboardCommand(enabled: tripStore.targetFolderURL != nil && settingsCoordinator.slideshowRequest == nil) { command in
                 if lightboxItemID != nil {
                     return handleLightboxKeyCommand(command)
                 }
@@ -217,8 +224,9 @@ struct TimelineView: View {
             let width = geo.size.width
             let isCompactToolbar = width < 760
             let isCompactLayout = width < 640
-            let tileMin: CGFloat = isCompactLayout ? 144 : 192
-            let tileSpacing: CGFloat = isCompactLayout ? 10 : 14
+            let rawTileWidth = CGFloat(settingsCoordinator.gridTileWidth)
+            let tileMin: CGFloat = max(96, min(300, isCompactLayout ? min(rawTileWidth, 160) : rawTileWidth))
+            let tileSpacing: CGFloat = (tileMin < 145 || isCompactLayout) ? 8 : 14
             let horizontalInset: CGFloat = dayGroups.count >= 3 ? (isCompactLayout ? 36 : 54) : (isCompactLayout ? 24 : 40)
             let usableGridWidth = max(160, width - horizontalInset)
             let computedColumns = max(1, Int((usableGridWidth + tileSpacing) / (tileMin + tileSpacing)))
@@ -489,6 +497,18 @@ struct TimelineView: View {
 
                 Menu {
                     Button {
+                        startSlideshowForCurrentView()
+                    } label: {
+                        Label("Diashow starten (⇧⌘P)", systemImage: "play.rectangle.fill")
+                    }
+                    .disabled(dayGroups.isEmpty)
+                    Button {
+                        settingsCoordinator.showingStatsSheet = true
+                    } label: {
+                        Label("Reise-Statistik & Kameras…", systemImage: "chart.bar.xaxis")
+                    }
+                    Divider()
+                    Button {
                         tripStore.chooseTripCoverFromDisk()
                     } label: {
                         Label("Titelbild ändern…", systemImage: "photo.artframe")
@@ -738,6 +758,37 @@ struct TimelineView: View {
                     .labelsHidden()
                 }
 
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Kachelgrösse (⌘- / ⌘+)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Button("S") { settingsCoordinator.gridTileWidth = 116 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            Button("M") { settingsCoordinator.gridTileWidth = 192 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            Button("L") { settingsCoordinator.gridTileWidth = 264 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.grid.4x3.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $settingsCoordinator.gridTileWidth, in: 108...290, step: 4)
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 if hasActiveSecondaryFilters {
                     Button("Zurücksetzen") {
                         selectedCamera = ""
@@ -800,6 +851,13 @@ struct TimelineView: View {
                 Label("Aus Apple Fotos hinzufügen… (⇧⌘I)", systemImage: "photo.badge.plus")
             }
 
+            Button {
+                startSlideshowForCurrentView()
+            } label: {
+                Label("Diashow starten (⇧⌘P)", systemImage: "play.rectangle.fill")
+            }
+            .disabled(dayGroups.isEmpty)
+
             Divider()
 
             Button {
@@ -836,7 +894,27 @@ struct TimelineView: View {
             }
             .disabled(flattenedVisibleItems.isEmpty || dateCorrectionService.isRunning)
 
+            Button {
+                runAutoGeocodeAllDays()
+            } label: {
+                Label("Alle Tage aus Foto-GPS verorten", systemImage: "location.magnifyingglass")
+            }
+            .disabled(tripStore.isAutoGeocodingAllDays || tripStore.geotaggedItems.isEmpty)
+
+            Button {
+                settingsCoordinator.showingCleanupSheet = true
+            } label: {
+                Label("Aufräumen: Serien & Unscharfe…", systemImage: "sparkles")
+            }
+            .disabled(tripStore.totalPhotoCount == 0)
+
             Divider()
+
+            Button {
+                settingsCoordinator.showingStatsSheet = true
+            } label: {
+                Label("Reise-Statistik & Kameras…", systemImage: "chart.bar.xaxis")
+            }
 
             Button {
                 onOpenExport()
@@ -925,6 +1003,7 @@ struct TimelineView: View {
                                     applePhotos: applePhotos,
                                     isCollapsed: collapsedDayKeys.contains(group.dayKey),
                                     isCompactWidth: isCompact,
+                                    tileMinWidth: CGFloat(settingsCoordinator.gridTileWidth),
                                     isSelectionMode: isSelectionMode || selectedItemIDs.count >= 2,
                                     selectedIDs: selectedItemIDs,
                                     focusedItemID: focusedItemID,
@@ -988,6 +1067,12 @@ struct TimelineView: View {
                                     },
                                     onRemoveCloudItem: { item in
                                         removeManuallyLinkedCloudItems([item])
+                                    },
+                                    onPlayDaySlideshow: { day in
+                                        settingsCoordinator.slideshowRequest = SlideshowRequest(
+                                            title: day.formattedDate,
+                                            days: [day]
+                                        )
                                     }
                                 )
                                 .id(group.dayKey)
@@ -1079,6 +1164,32 @@ struct TimelineView: View {
         let parts = dayKey.split(separator: "-")
         guard parts.count == 3 else { return dayKey }
         return "\(parts[2]).\(parts[1])."
+    }
+
+    private func startSlideshowForCurrentView() {
+        let chronological = dayGroups.sorted { $0.dayKey < $1.dayKey }
+        guard !chronological.isEmpty else { return }
+        let title = favoritesOnlyMode ? "Favoriten · \(tripStore.targetFolderName)" : tripStore.targetFolderName
+        settingsCoordinator.slideshowRequest = SlideshowRequest(title: title, days: chronological)
+    }
+
+    private func runAutoGeocodeAllDays() {
+        Task {
+            let count = await tripStore.autoFillAllDaysFromPhotoGPS()
+            if count > 0 {
+                toastManager.show(
+                    "\(count) \(count == 1 ? "Tag" : "Tage") automatisch aus Foto-GPS verortet",
+                    icon: "mappin.and.ellipse",
+                    style: .success
+                )
+            } else {
+                toastManager.show(
+                    "Alle Tage mit Foto-GPS sind bereits verortet",
+                    icon: "checkmark.circle",
+                    style: .info
+                )
+            }
+        }
     }
 
     private func refreshFilteredGroups() {

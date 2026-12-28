@@ -15,10 +15,12 @@ struct CommandPaletteView: View {
     let applePhotos: ApplePhotosService
     let themeManager: ThemeManager
     let updateService: UpdateService
+    let settingsCoordinator: SettingsCoordinator
     @Binding var selection: SidebarDestination?
     let onOpenExport: () -> Void
     let onOpenShortcuts: () -> Void
     let onOpenApplePhotosPicker: () -> Void
+    let onRunBatchGPSGeocode: () -> Void
     let onDismiss: () -> Void
 
     @Environment(\.memoryBoxTheme) private var theme
@@ -66,6 +68,67 @@ struct CommandPaletteView: View {
         }
 
         // Core Actions
+        if !tripStore.libraryItems.isEmpty {
+            list.append(CommandPaletteAction(
+                id: "act-slideshow",
+                category: "Aktion",
+                title: "Diashow starten (Kino-Modus)",
+                subtitle: "⇧⌘P · Vollbild-Präsentation mit Ken Burns, Tageskarten & Videos",
+                icon: "play.rectangle.fill"
+            ) {
+                settingsCoordinator.slideshowRequest = SlideshowRequest(
+                    title: tripStore.targetFolderName,
+                    days: tripStore.chronologicalDayGroups
+                )
+            })
+        }
+
+        if tripStore.totalPhotoCount > 0 {
+            list.append(CommandPaletteAction(
+                id: "act-cleanup",
+                category: "Aktion",
+                title: "Bibliothek aufräumen: Serien, Unscharfe & Duplikate…",
+                subtitle: "Apple Vision prüft Bildfolgen & Schärfe lokal auf deinem Mac",
+                icon: "sparkles"
+            ) { settingsCoordinator.showingCleanupSheet = true })
+        }
+
+        if tripStore.targetFolderURL != nil {
+            list.append(CommandPaletteAction(
+                id: "act-stats",
+                category: "Aktion",
+                title: "Reise-Statistik & Kamera-Auswertung",
+                subtitle: "Strecke, Kameras, Objektive, Tages-Aktivität & Speicher",
+                icon: "chart.bar.xaxis"
+            ) { settingsCoordinator.showingStatsSheet = true })
+        }
+
+        if !tripStore.geotaggedItems.isEmpty {
+            list.append(CommandPaletteAction(
+                id: "act-auto-gps",
+                category: "Aktion",
+                title: "Alle Tage automatisch aus Foto-GPS verorten",
+                subtitle: "Füllt fehlende Ortsnamen & Karten-Pins aus EXIF-/iPhone-GPS",
+                icon: "location.magnifyingglass"
+            ) { onRunBatchGPSGeocode() })
+        }
+
+        list.append(CommandPaletteAction(
+            id: "act-zoom-in",
+            category: "Ansicht",
+            title: "Kacheln vergrössern (⌘+)",
+            subtitle: "Grössere Vorschau-Kacheln in der Tagesansicht",
+            icon: "plus.magnifyingglass"
+        ) { settingsCoordinator.zoomInGrid() })
+
+        list.append(CommandPaletteAction(
+            id: "act-zoom-out",
+            category: "Ansicht",
+            title: "Kacheln verkleinern (⌘-)",
+            subtitle: "Kompakter Kontaktbogen (8–10 Bilder pro Zeile)",
+            icon: "minus.magnifyingglass"
+        ) { settingsCoordinator.zoomOutGrid() })
+
         list.append(CommandPaletteAction(
             id: "act-export",
             category: "Aktion",
@@ -178,6 +241,7 @@ struct CommandPaletteView: View {
                 icon: "calendar"
             ) {
                 selection = .timeline
+                settingsCoordinator.scrollToDay(day.dayKey)
             })
         }
 
