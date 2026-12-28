@@ -11,6 +11,7 @@ struct LibraryGridItemView: View {
     let isSelectionMode: Bool
     let isSelected: Bool
     var isFocused: Bool = false
+    var isDenseTile: Bool = false
     var selectedCount: Int = 0
     let onToggleFavorite: () -> Void
     var onSetRating: ((Int) -> Void)? = nil
@@ -222,7 +223,7 @@ struct LibraryGridItemView: View {
         .overlay(alignment: .topLeading) { topLeadingBadges }
         .overlay(alignment: .topTrailing) { favoriteButton }
         .overlay(alignment: .bottomLeading) {
-            if let cameraName = item.exif.displayCameraName {
+            if !isDenseTile, let cameraName = item.exif.displayCameraName {
                 Text(cameraName)
                     .font(theme.metaFont(size: 10))
                     .foregroundStyle(.white)
@@ -262,7 +263,7 @@ struct LibraryGridItemView: View {
                 .buttonStyle(.plain)
                 .help(isSelected ? "Auswahl aufheben" : "Auswählen (Shift-Klick für ganzen Bereich)")
             }
-            if isTripCover {
+            if isTripCover && !isDenseTile {
                 Label("Titelbild", systemImage: "photo.artframe")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(theme.onAccent)
@@ -271,7 +272,7 @@ struct LibraryGridItemView: View {
                     .background(theme.accent.opacity(0.92), in: Capsule())
                     .help("Aktives Profil- & Titelbild dieser Reise")
             }
-            if item.isCloudStreamed {
+            if item.isCloudStreamed && !isDenseTile {
                 Image(systemName: "icloud")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.92))
@@ -279,7 +280,7 @@ struct LibraryGridItemView: View {
                     .background(.black.opacity(0.52), in: Circle())
                     .help("Direkt aus Apple Fotos / iCloud gestreamt (0 MB lokal)")
             }
-            if let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
+            if !isDenseTile, let rawBadge = MediaKind.rawFormatBadge(filename: item.filename) {
                 Text(rawBadge)
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
@@ -287,7 +288,7 @@ struct LibraryGridItemView: View {
                     .padding(.vertical, 2)
                     .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 4))
             }
-            if hasQuickEdit {
+            if hasQuickEdit && !isDenseTile {
                 Image(systemName: "slider.horizontal.3")
                     .font(.caption2)
                     .foregroundStyle(.white)
@@ -295,7 +296,7 @@ struct LibraryGridItemView: View {
                     .background(theme.accent.opacity(0.82), in: Circle())
                     .help("Quick-Edit aktiv")
             }
-            if rating > 0 {
+            if rating > 0 && !isDenseTile {
                 Text(String(repeating: "★", count: rating))
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.yellow)
@@ -303,7 +304,7 @@ struct LibraryGridItemView: View {
                     .padding(.vertical, 2)
                     .background(.black.opacity(0.62), in: Capsule())
             }
-            if hasNote {
+            if hasNote && !isDenseTile {
                 Image(systemName: "text.bubble.fill")
                     .font(.caption2)
                     .foregroundStyle(.white)

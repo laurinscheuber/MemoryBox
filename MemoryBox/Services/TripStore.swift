@@ -23,6 +23,7 @@ final class TripStore {
     private(set) var localScannedItems: [LibraryMediaItem] = []
     private(set) var cloudStreamItems: [LibraryMediaItem] = []
     private(set) var isScanningLibrary: Bool = false
+    private(set) var isAutoGeocodingAllDays: Bool = false
     private(set) var lastSaveError: String?
     private(set) var lastSavedAt: Date?
 
@@ -1294,6 +1295,66 @@ final class TripStore {
             try? await Task.sleep(for: .milliseconds(120))
         }
         return resolvedCount
+    }
+
+    /// 1-click batch geocoding: fills in missing day locations & coordinates from photo/video GPS
+    /// (and geocodes any typed day locations that don't have map coordinates yet).
+    func autoFillAllDaysFromPhotoGPS() async -> Int {
+        guard !isAutoGeocodingAllDays else { return 0 }
+        isAutoGeocodingAllDays = true
+        defer { isAutoGeocodingAllDays = false }
+
+        var updatedDays = await autoGeocodeUnmappedDays()
+
+        for group in chronologicalDayGroups {
+            if Task.isCancelled { break }
+            let meta = dayMetadata(for: group.dayKey)
+            let trimmedLoc = meta.location.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedLoc.isEmpty && meta.hasCoordinates {
+                continue
+            }
+
+            // Collect valid GPS points for this day and take the median (robust against outlier coordinates)
+            var lats: [Double] = []
+            var lons: [Double] = []
+            for item in group.items {
+                if let lat = item.exif.latitude, let lon = item.exif.longitude,
+                   abs(lat) > 0.0001 || abs(lon) > 0.0001
+                {
+                    lats.append(lat)
+                    lons.append(lon)
+                }
+            }
+            guard !lats.isEmpty else { continue }
+            lats.sort()
+            lons.sort()
+            let medianLat = lats[lats.count / 2]
+            let medianLon = lons[lons.count / 2]
+
+            if trimmedLoc.isEmpty {
+                if let place = await LocationLookupService.lookupPlaceName(latitude: medianLat, longitude: medianLon),
+                   !place.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    setDayLocationAndCoordinates(
+                        location: place,
+                        latitude: medianLat,
+                        longitude: medianLon,
+                        for: group.dayKey
+                    )
+                    updatedDays += 1
+                } else if !meta.hasCoordinates {
+                    updateDayCoordinates(latitude: medianLat, longitude: medianLon, for: group.dayKey)
+                    updatedDays += 1
+                }
+                // Respect CLGeocoder rate limits on multi-week trips
+                try? await Task.sleep(for: .milliseconds(220))
+            } else if !meta.hasCoordinates {
+                updateDayCoordinates(latitude: medianLat, longitude: medianLon, for: group.dayKey)
+                updatedDays += 1
+            }
+        }
+
+        return updatedDays
     }
 
     func updateDayTitle(_ title: String, for dayKey: String) {

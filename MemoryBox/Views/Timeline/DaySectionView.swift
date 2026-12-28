@@ -8,6 +8,7 @@ struct DaySectionView: View {
     let applePhotos: ApplePhotosService
     let isCollapsed: Bool
     let isCompactWidth: Bool
+    var tileMinWidth: CGFloat = 192
     let isSelectionMode: Bool
     let selectedIDs: Set<String>
     let focusedItemID: String?
@@ -21,6 +22,7 @@ struct DaySectionView: View {
     let onSetAsTripCover: (LibraryMediaItem) -> Void
     let onTrashItem: (LibraryMediaItem) -> Void
     let onRemoveCloudItem: (LibraryMediaItem) -> Void
+    var onPlayDaySlideshow: ((DayGroup) -> Void)? = nil
 
     @Environment(\.memoryBoxTheme) private var theme
 
@@ -35,11 +37,16 @@ struct DaySectionView: View {
     @State private var isSearchingPlaces: Bool = false
     @State private var dayExifWriter = ExifLocationWriter()
 
+    private var effectiveTileSpacing: CGFloat {
+        if theme.style.usesPolaroidFrame { return tileMinWidth < 145 ? 10 : 18 }
+        if tileMinWidth < 145 || isCompactWidth { return 8 }
+        return 14
+    }
+
     private var gridColumns: [GridItem] {
-        if isCompactWidth {
-            return [GridItem(.adaptive(minimum: 144, maximum: 220), spacing: 10)]
-        }
-        return [GridItem(.adaptive(minimum: 192, maximum: 255), spacing: 14)]
+        let clampedMin = max(96, min(300, isCompactWidth ? min(tileMinWidth, 160) : tileMinWidth))
+        let maxW = clampedMin + 72
+        return [GridItem(.adaptive(minimum: clampedMin, maximum: maxW), spacing: effectiveTileSpacing)]
     }
 
     private var currentMeta: DayMetadata {
@@ -72,7 +79,8 @@ struct DaySectionView: View {
             dayHeaderCard
 
             if !isCollapsed {
-                LazyVGrid(columns: gridColumns, spacing: theme.style.usesPolaroidFrame ? 18 : (isCompactWidth ? 10 : 14)) {
+                let isDense = tileMinWidth < 145
+                LazyVGrid(columns: gridColumns, spacing: effectiveTileSpacing) {
                     ForEach(dayGroup.items) { item in
                         let itemMeta = tripStore.itemMetadata(for: item.relativePath)
                         let isCover: Bool = {
@@ -97,6 +105,7 @@ struct DaySectionView: View {
                             isSelectionMode: isSelectionMode,
                             isSelected: selectedIDs.contains(item.id),
                             isFocused: focusedItemID == item.id,
+                            isDenseTile: isDense,
                             selectedCount: selectedIDs.count,
                             onToggleFavorite: {
                                 tripStore.toggleFavorite(for: item.relativePath)
@@ -184,6 +193,15 @@ struct DaySectionView: View {
                 Spacer(minLength: 8)
 
                 if isSelectionMode {
+                    if let onPlayDaySlideshow, !dayGroup.items.isEmpty {
+                        Button {
+                            onPlayDaySlideshow(dayGroup)
+                        } label: {
+                            Label("Diesen Tag als Diashow starten", systemImage: "play.rectangle.fill")
+                        }
+                        Divider()
+                    }
+
                     Button {
                         onToggleSelectDay(dayGroup.items)
                     } label: {
@@ -288,6 +306,15 @@ struct DaySectionView: View {
                     }
 
                     Divider()
+
+                    if let onPlayDaySlideshow, !dayGroup.items.isEmpty {
+                        Button {
+                            onPlayDaySlideshow(dayGroup)
+                        } label: {
+                            Label("Diesen Tag als Diashow starten", systemImage: "play.rectangle.fill")
+                        }
+                        Divider()
+                    }
 
                     Button {
                         onToggleSelectDay(dayGroup.items)
