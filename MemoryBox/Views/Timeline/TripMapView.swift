@@ -148,8 +148,7 @@ struct TripMapView: View {
             Task {
                 if let item = selectedPhotoItem {
                     selectedPhotoThumbnail = await ThumbnailService.shared.loadThumbnail(
-                        for: item.url,
-                        kind: item.mediaKind,
+                        for: item,
                         maxPixelSize: 320
                     )
                 } else {
@@ -395,6 +394,41 @@ struct TripMapView: View {
             .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
 
             Spacer()
+
+            if !geotaggedItems.isEmpty || !tripStore.unmappedDayGroups.isEmpty {
+                Button {
+                    Task {
+                        isAutoGeocoding = true
+                        let count = await tripStore.autoFillAllDaysFromPhotoGPS()
+                        isAutoGeocoding = false
+                        if count > 0 {
+                            statusBannerText = "\(count) \(count == 1 ? "Tag" : "Tage") automatisch aus Foto-GPS verortet"
+                            fitAllStops(animated: true)
+                        } else {
+                            statusBannerText = "Alle Tage mit GPS-Daten sind bereits verortet"
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isAutoGeocoding || tripStore.isAutoGeocodingAllDays {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "location.magnifyingglass")
+                                .foregroundStyle(theme.accent)
+                        }
+                        Text("Alle Tage verorten")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(theme.cardBackground.opacity(0.94), in: Capsule())
+                    .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+                }
+                .buttonStyle(.plain)
+                .disabled(isAutoGeocoding || tripStore.isAutoGeocodingAllDays)
+                .help("Erkennt automatisch alle noch leeren Tagesorte anhand der Foto-GPS-Daten")
+            }
 
             Button {
                 importGPXTrackFromDisk()
@@ -1265,7 +1299,7 @@ private struct DayStopMapPin: View {
         .buttonStyle(.plain)
         .task(id: stop.coverItem?.id) {
             if let cover = stop.coverItem {
-                thumb = await ThumbnailService.shared.loadThumbnail(for: cover.url, kind: cover.mediaKind, maxPixelSize: 180)
+                thumb = await ThumbnailService.shared.loadThumbnail(for: cover, maxPixelSize: 180)
             }
         }
     }
@@ -1303,7 +1337,7 @@ private struct MapStripThumb: View {
         }
         .buttonStyle(.plain)
         .task(id: item.id) {
-            thumb = await ThumbnailService.shared.loadThumbnail(for: item.url, kind: item.mediaKind, maxPixelSize: 220)
+            thumb = await ThumbnailService.shared.loadThumbnail(for: item, maxPixelSize: 220)
         }
     }
 }

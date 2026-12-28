@@ -141,6 +141,40 @@ private final class DiskThumbnailCache: @unchecked Sendable {
         }
     }
 
+    func stats() -> (bytes: Int64, fileCount: Int) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return (0, 0)
+        }
+        var totalBytes: Int64 = 0
+        var count = 0
+        for url in urls {
+            if let vals = try? url.resourceValues(forKeys: Set(keys)),
+               vals.isRegularFile == true
+            {
+                totalBytes += Int64(vals.fileSize ?? 0)
+                count += 1
+            }
+        }
+        return (totalBytes, count)
+    }
+
+    func clearAll() {
+        writeQueue.sync {
+            let fm = FileManager.default
+            if let urls = try? fm.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) {
+                for url in urls {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
+    }
+
     func pruneIfNeeded() {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
@@ -764,6 +798,19 @@ final class ThumbnailService: @unchecked Sendable {
     func clearMemoryCaches() {
         thumbnailCache.removeAllObjects()
         fullImageCache.removeAllObjects()
+    }
+
+    func diskCacheStats() async -> (bytes: Int64, fileCount: Int) {
+        await Task.detached(priority: .utility) { [diskCache] in
+            diskCache.stats()
+        }.value
+    }
+
+    func clearDiskCache() async {
+        clearMemoryCaches()
+        await Task.detached(priority: .userInitiated) { [diskCache] in
+            diskCache.clearAll()
+        }.value
     }
 
     func clearPreviewCache(forDeviceID deviceID: String) {

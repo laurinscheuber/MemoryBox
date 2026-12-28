@@ -36,6 +36,11 @@ struct SettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.memoryBoxTheme) private var theme
 
+    @State private var cacheBytes: Int64 = 0
+    @State private var cacheFileCount: Int = 0
+    @State private var isClearingCache: Bool = false
+    @State private var cacheClearedNotice: Bool = false
+
     var body: some View {
         VStack(spacing: 0) {
             // Top Tab Bar
@@ -187,8 +192,60 @@ struct SettingsSheetView: View {
                     .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
                 }
+
+                // Thumbnail Disk Cache visibility & 1-click clear
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Thumbnail-Cache", systemImage: "bolt.horizontal.circle.fill")
+                        .font(theme.sectionTitleFont(size: 15))
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(MediaKind.formatFileSize(cacheBytes)) · \(cacheFileCount) zwischengespeicherte Vorschaubilder")
+                                .font(.subheadline.weight(.medium).monospacedDigit())
+                            Text("Beschleunigt das Scrollen grosser Reisen und 4K-Videos (automatisch auf 250 MB begrenzt).")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            isClearingCache = true
+                            cacheClearedNotice = false
+                            Task {
+                                await ThumbnailService.shared.clearDiskCache()
+                                let updated = await ThumbnailService.shared.diskCacheStats()
+                                cacheBytes = updated.bytes
+                                cacheFileCount = updated.fileCount
+                                isClearingCache = false
+                                cacheClearedNotice = true
+                            }
+                        } label: {
+                            if isClearingCache {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("Cache leeren", systemImage: "trash")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isClearingCache || cacheFileCount == 0)
+                    }
+                    .padding(14)
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: theme.style.cardCornerRadius, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+
+                    if cacheClearedNotice {
+                        Text("Thumbnail-Cache wurde geleert — Vorschaubilder werden beim nächsten Scrollen frisch erstellt.")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
+                }
             }
             .padding(22)
+        }
+        .task {
+            let stats = await ThumbnailService.shared.diskCacheStats()
+            cacheBytes = stats.bytes
+            cacheFileCount = stats.fileCount
         }
     }
 

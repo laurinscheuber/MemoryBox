@@ -1094,14 +1094,28 @@ struct LibraryLightboxView: View {
     private func exportEditedCopyToDisk() {
         isExportingEditedCopy = true
         editExportMessage = nil
-        let sourceURL = item.url
+        let targetItem = item
         let state = editDraft
-        let dayFolder = item.url.deletingLastPathComponent()
+        let dayFolder: URL
+        if targetItem.isCloudStreamed, let tripRoot = tripStore.targetFolderURL {
+            dayFolder = tripRoot.appendingPathComponent(targetItem.dayKey, isDirectory: true)
+        } else {
+            dayFolder = targetItem.url.deletingLastPathComponent()
+        }
 
         Task {
             do {
+                let resolvedSourceURL: URL
+                if let assetID = targetItem.applePhotosAssetID {
+                    resolvedSourceURL = try await ThumbnailService.shared.exportTemporaryFileForPhotoKitAsset(
+                        assetID: assetID,
+                        fallbackFilename: targetItem.filename
+                    )
+                } else {
+                    resolvedSourceURL = targetItem.url
+                }
                 let outputURL = try await QuickEditService.exportEditedCopy(
-                    sourceURL: sourceURL,
+                    sourceURL: resolvedSourceURL,
                     editState: state,
                     intoDirectory: dayFolder
                 )

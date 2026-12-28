@@ -321,6 +321,7 @@ struct TripExportSheetView: View {
             tripName: tripStore.targetFolderName,
             dateRangeText: tripStore.tripDateRangeText ?? "",
             coverImageURL: tripStore.effectiveCoverImageURL,
+            coverApplePhotosAssetID: tripStore.effectiveCoverApplePhotosAssetID,
             theme: theme,
             days: matchingDays,
             totalMappedStops: tripStore.mapDayStops.count,
@@ -364,6 +365,7 @@ struct TripExportSheetView: View {
                 day.photos.map { photo in
                     HighlightReelSlide(
                         imageURL: photo.item.url,
+                        applePhotosAssetID: photo.item.applePhotosAssetID,
                         editState: photo.editState,
                         dayLabel: day.formattedDate,
                         locationLabel: day.location

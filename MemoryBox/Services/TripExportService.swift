@@ -33,10 +33,31 @@ struct TripExportSnapshot: Sendable {
     let tripName: String
     let dateRangeText: String
     let coverImageURL: URL?
+    let coverApplePhotosAssetID: String?
     let theme: ResolvedAppTheme
     let days: [TripExportDayPayload]
     let totalMappedStops: Int
     let gpxDistanceKm: Double
+
+    init(
+        tripName: String,
+        dateRangeText: String,
+        coverImageURL: URL?,
+        coverApplePhotosAssetID: String? = nil,
+        theme: ResolvedAppTheme,
+        days: [TripExportDayPayload],
+        totalMappedStops: Int,
+        gpxDistanceKm: Double
+    ) {
+        self.tripName = tripName
+        self.dateRangeText = dateRangeText
+        self.coverImageURL = coverImageURL
+        self.coverApplePhotosAssetID = coverApplePhotosAssetID
+        self.theme = theme
+        self.days = days
+        self.totalMappedStops = totalMappedStops
+        self.gpxDistanceKm = gpxDistanceKm
+    }
 }
 
 enum TripExportService {
@@ -85,6 +106,11 @@ enum TripExportService {
             }
 
             onProgress(0.05, "Erstelle Deckblatt…")
+            let coverCG = await Self.loadCoverCGImageAsync(
+                url: snapshot.coverImageURL,
+                assetID: snapshot.coverApplePhotosAssetID,
+                maxPixels: 1800
+            )
 
             // --- PAGE 1: COVER PAGE ---
             pdfContext.beginPDFPage(nil)
@@ -92,9 +118,7 @@ enum TripExportService {
                 deepColor.setFill()
                 pageRect.fill()
 
-                if let coverURL = snapshot.coverImageURL,
-                   let coverCG = Self.loadCGImage(at: coverURL, maxPixels: 1800, editState: nil)
-                {
+                if let coverCG {
                     let imgRect = CGRect(x: 42, y: 150, width: pageRect.width - 84, height: pageRect.height - 196)
                     Self.drawAspectFill(coverCG, in: imgRect, cornerRadius: theme.style.usesPolaroidFrame ? 4 : 14, in: pdfContext)
                 }
@@ -150,11 +174,24 @@ enum TripExportService {
                 }
 
                 for (chunkIdx, chunk) in chunks.enumerated() {
+                    if Task.isCancelled { throw CancellationError() }
                     renderedPages += 1
                     onProgress(
                         0.1 + 0.88 * (Double(renderedPages) / Double(totalPagesEstimate)),
                         "Gestalte \(day.formattedDate)…"
                     )
+
+                    // Pre-load local or iCloud-Streamed images for this page before drawing into CGContext
+                    var pageImages: [CGImage?] = []
+                    pageImages.reserveCapacity(chunk.count)
+                    for photo in chunk {
+                        let cg = await Self.loadCGImageAsync(
+                            for: photo.item,
+                            maxPixels: 1400,
+                            editState: photo.editState
+                        )
+                        pageImages.append(cg)
+                    }
 
                     pdfContext.beginPDFPage(nil)
                     drawInNSGraphicsContext {
@@ -226,7 +263,7 @@ enum TripExportService {
                                 NSColor(red: 0.98, green: 0.97, blue: 0.95, alpha: 1).setFill()
                                 NSBezierPath(roundedRect: cellRect, xRadius: 4, yRadius: 4).fill()
                                 let innerRect = CGRect(x: cellRect.minX + 8, y: cellRect.minY + 26, width: cellRect.width - 16, height: cellRect.height - 34)
-                                if let cg = Self.loadCGImage(at: photo.item.url, maxPixels: 1400, editState: photo.editState) {
+                                if let cg = pageImages[idx] {
                                     Self.drawAspectFill(cg, in: innerRect, cornerRadius: 2, in: pdfContext)
                                 }
                                 let caption = photo.note.isEmpty
@@ -240,7 +277,7 @@ enum TripExportService {
                                     ]
                                 )
                             } else {
-                                if let cg = Self.loadCGImage(at: photo.item.url, maxPixels: 1400, editState: photo.editState) {
+                                if let cg = pageImages[idx] {
                                     Self.drawAspectFill(cg, in: cellRect, cornerRadius: theme.style.tileCornerRadius, in: pdfContext)
                                 }
                                 if !photo.note.isEmpty {
@@ -288,11 +325,13 @@ enum TripExportService {
             let totalPhotos = max(1, snapshot.days.reduce(0) { $0 + $1.photos.count })
             var processedCount = 0
 
-            // Export cover photo
+            // Export cover photo (local or Apple Photos cloud-streamed)
             var coverFilename: String?
-            if let coverURL = snapshot.coverImageURL,
-               let cg = Self.loadCGImage(at: coverURL, maxPixels: 1800, editState: nil)
-            {
+            if let cg = await Self.loadCoverCGImageAsync(
+                url: snapshot.coverImageURL,
+                assetID: snapshot.coverApplePhotosAssetID,
+                maxPixels: 1800
+            ) {
                 let outURL = photosDir.appendingPathComponent("cover.jpg")
                 if Self.writeJPEG(cg, to: outURL, quality: 0.86) {
                     coverFilename = "photos/cover.jpg"
@@ -305,6 +344,7 @@ enum TripExportService {
             for day in snapshot.days {
                 var tileCards: [String] = []
                 for (photoIdx, photo) in day.photos.enumerated() {
+                    if Task.isCancelled { throw CancellationError() }
                     processedCount += 1
                     onProgress(
                         0.05 + 0.85 * (Double(processedCount) / Double(totalPhotos)),
@@ -313,7 +353,7 @@ enum TripExportService {
 
                     let webName = "d\(day.dayNumber)_\(photoIdx + 1).jpg"
                     let outURL = photosDir.appendingPathComponent(webName)
-                    if let cg = Self.loadCGImage(at: photo.item.url, maxPixels: 1800, editState: photo.editState) {
+                    if let cg = await Self.loadCGImageAsync(for: photo.item, maxPixels: 1800, editState: photo.editState) {
                         _ = Self.writeJPEG(cg, to: outURL, quality: 0.84)
                     }
 
@@ -548,7 +588,58 @@ enum TripExportService {
         }.value
     }
 
-    // MARK: - Shared Image Helpers
+    // MARK: - Shared Image Helpers (Local + iCloud-Stream Parity)
+
+    nonisolated static func loadCoverCGImageAsync(
+        url: URL?,
+        assetID: String?,
+        maxPixels: Int
+    ) async -> CGImage? {
+        if let assetID, !assetID.isEmpty {
+            if let nsImage = await ThumbnailService.shared.loadPhotoKitFullPhoto(assetID: assetID, maxPixelSize: maxPixels) {
+                return nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }
+            if let thumb = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: CGFloat(min(maxPixels, 1200))) {
+                return thumb.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }
+            return nil
+        }
+        guard let url else { return nil }
+        return loadCGImage(at: url, maxPixels: maxPixels, editState: nil)
+    }
+
+    nonisolated static func loadCGImageAsync(
+        for item: LibraryMediaItem,
+        maxPixels: Int,
+        editState: PhotoEditState?
+    ) async -> CGImage? {
+        if let assetID = item.applePhotosAssetID {
+            return await loadPhotoKitCGImageAsync(assetID: assetID, maxPixels: maxPixels, editState: editState)
+        }
+        return loadCGImage(at: item.url, maxPixels: maxPixels, editState: editState)
+    }
+
+    nonisolated static func loadPhotoKitCGImageAsync(
+        assetID: String,
+        maxPixels: Int,
+        editState: PhotoEditState?
+    ) async -> CGImage? {
+        let baseNS: NSImage?
+        if let full = await ThumbnailService.shared.loadPhotoKitFullPhoto(assetID: assetID, maxPixelSize: maxPixels) {
+            baseNS = full
+        } else {
+            baseNS = await ThumbnailService.shared.loadPhotoKitThumbnail(assetID: assetID, maxPixelSize: CGFloat(min(maxPixels, 1200)))
+        }
+        guard let baseNS,
+              let rawCG = baseNS.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else { return nil }
+
+        if let editState, !editState.isIdentity {
+            let edited = QuickEditService.applyEdits(editState, to: baseNS)
+            return edited.cgImage(forProposedRect: nil, context: nil, hints: nil) ?? rawCG
+        }
+        return rawCG
+    }
 
     nonisolated static func loadCGImage(at url: URL, maxPixels: Int, editState: PhotoEditState?) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }

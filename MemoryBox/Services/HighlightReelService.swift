@@ -27,9 +27,24 @@ enum HighlightReelAspect: String, CaseIterable, Identifiable, Sendable {
 
 struct HighlightReelSlide: Sendable {
     let imageURL: URL
+    let applePhotosAssetID: String?
     let editState: PhotoEditState
     let dayLabel: String
     let locationLabel: String
+
+    init(
+        imageURL: URL,
+        applePhotosAssetID: String? = nil,
+        editState: PhotoEditState,
+        dayLabel: String,
+        locationLabel: String
+    ) {
+        self.imageURL = imageURL
+        self.applePhotosAssetID = applePhotosAssetID
+        self.editState = editState
+        self.dayLabel = dayLabel
+        self.locationLabel = locationLabel
+    }
 }
 
 enum HighlightReelService {
@@ -137,7 +152,12 @@ enum HighlightReelService {
 
             // 1. Opening Title Card
             onProgress(0.03, "Rendere Titel-Sequenz…")
-            let firstCG = TripExportService.loadCGImage(at: slides[0].imageURL, maxPixels: 1920, editState: slides[0].editState)
+            let firstCG: CGImage?
+            if let assetID = slides[0].applePhotosAssetID {
+                firstCG = await TripExportService.loadPhotoKitCGImageAsync(assetID: assetID, maxPixels: 1920, editState: slides[0].editState)
+            } else {
+                firstCG = TripExportService.loadCGImage(at: slides[0].imageURL, maxPixels: 1920, editState: slides[0].editState)
+            }
             for f in 0..<introFrames {
                 let t = Double(f) / Double(max(1, introFrames - 1))
                 let alpha = min(1.0, t * 2.5) * min(1.0, (1.0 - t) * 4.5 + 0.2)
@@ -163,7 +183,13 @@ enum HighlightReelService {
                     Double(currentFrameIndex) / Double(max(1, totalFrames)),
                     "Rendere Szene \(slideIdx + 1) von \(slides.count)…"
                 )
-                guard let currentCG = TripExportService.loadCGImage(at: slide.imageURL, maxPixels: 1920, editState: slide.editState) else {
+                let resolvedCG: CGImage?
+                if let assetID = slide.applePhotosAssetID {
+                    resolvedCG = await TripExportService.loadPhotoKitCGImageAsync(assetID: assetID, maxPixels: 1920, editState: slide.editState)
+                } else {
+                    resolvedCG = TripExportService.loadCGImage(at: slide.imageURL, maxPixels: 1920, editState: slide.editState)
+                }
+                guard let currentCG = resolvedCG else {
                     continue
                 }
 
