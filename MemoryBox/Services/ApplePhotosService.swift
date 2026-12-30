@@ -80,6 +80,7 @@ struct ApplePhotosSyncProgress: Sendable, Equatable {
         case pullFromPhotos
         case convertToCloudStream
         case convertToLocalArchive
+        case stageForSharedAlbum
 
         var title: String {
             switch self {
@@ -87,6 +88,7 @@ struct ApplePhotosSyncProgress: Sendable, Equatable {
             case .pullFromPhotos: return "Synchronisiere aus Apple Fotos"
             case .convertToCloudStream: return "Lagere nach Apple Fotos aus"
             case .convertToLocalArchive: return "Lade Reise lokal herunter"
+            case .stageForSharedAlbum: return "Für Geteiltes Album bereitstellen"
             }
         }
     }
@@ -149,6 +151,30 @@ struct ApplePhotosConversionOutcome: Identifiable, Sendable {
     let errors: [String]
 }
 
+struct SharedAlbumMissingSummary: Sendable, Equatable {
+    let sharedAlbumID: String
+    let sharedAlbumTitle: String
+    let stagingAlbumName: String
+    let missingItems: [LibraryMediaItem]
+    let alreadyInSharedCount: Int
+    let totalShareableLocalCount: Int
+    let cleanedFromStagingCount: Int
+
+    var missingCount: Int { missingItems.count }
+}
+
+struct SharedAlbumStagingOutcome: Identifiable, Sendable {
+    let id = UUID()
+    let sharedAlbumTitle: String
+    let stagingAlbumName: String
+    let stagedCount: Int
+    let totalInStagingAlbum: Int
+    let uploadedNewCount: Int
+    let cleanedAlreadySharedCount: Int
+    let wasCancelled: Bool
+    let errors: [String]
+}
+
 private struct PreparedPhotoAsset: Sendable {
     let displayFilename: String
     let mediaKind: MediaKind
@@ -169,23 +195,28 @@ final class ApplePhotosService: NSObject {
     private(set) var pendingPullCount: Int = 0
     private(set) var isUploading: Bool = false
     private(set) var isPulling: Bool = false
+    private(set) var isStagingForSharedAlbum: Bool = false
+    private(set) var isCheckingSharedAlbumDiff: Bool = false
     private(set) var isSyncingFavorites: Bool = false
     private(set) var isLoadingCloudStream: Bool = false
     private(set) var uploadProgress: ApplePhotosSyncProgress?
+    private(set) var sharedAlbumMissingSummary: SharedAlbumMissingSummary?
     var lastUploadReport: ApplePhotosUploadOutcome?
     var lastPullReport: ApplePhotosPullOutcome?
     var lastConversionReport: ApplePhotosConversionOutcome?
+    var lastSharedAlbumStagingReport: SharedAlbumStagingOutcome?
     var onSilentPullCompleted: (@MainActor (ApplePhotosPullOutcome) -> Void)?
     var onFavoritesSyncCompleted: (@MainActor (ApplePhotosFavoritesSyncOutcome) -> Void)?
     var onManualAddCompleted: (@MainActor (Int, ApplePhotosStorageMode) -> Void)?
 
     var isBusy: Bool {
-        isUploading || isPulling
+        isUploading || isPulling || isStagingForSharedAlbum
     }
 
     private var cancelRequested = false
     private var uploadTask: Task<Void, Never>?
     private var pullTask: Task<Void, Never>?
+    private var sharedDiffTask: Task<Void, Never>?
     private var cloudStreamTask: Task<Void, Never>?
     private var albumLoadTask: Task<Void, Never>?
     private var pendingCountTask: Task<Void, Never>?
@@ -1282,6 +1313,653 @@ final class ApplePhotosService: NSObject {
         autoSyncPausedUntil = Date().addingTimeInterval(Self.postCancelAutoSyncPauseSeconds)
         uploadTask?.cancel()
         pullTask?.cancel()
+    }
+
+    // MARK: - Shared Album Diff & 1-Click Staging Handoff Workflow
+
+    nonisolated static func stagingAlbumName(forSharedAlbumTitle title: String) -> String {
+        "→ Teilen: \(title)"
+    }
+
+    /// Resolves the trip's active Shared Album (if configured as source) or the sole available Shared Album.
+    func defaultSharedAlbumOption(for tripStore: TripStore) -> ApplePhotosAlbumOption? {
+        let config = tripStore.applePhotosPullConfig
+        if config.mode == .album && config.sourceAlbumIsShared {
+            if let id = config.sourceAlbumIdentifier,
+               let byID = sharedAlbumOptions.first(where: { $0.id == id })
+            {
+                return byID
+            }
+            if let title = config.sourceAlbumTitle,
+               let byTitle = sharedAlbumOptions.first(where: { $0.title == title })
+            {
+                return byTitle
+            }
+            if let id = config.sourceAlbumIdentifier, let title = config.sourceAlbumTitle, !title.isEmpty {
+                return ApplePhotosAlbumOption(id: id, title: title, isShared: true)
+            }
+        }
+        return sharedAlbumOptions.first
+    }
+
+    /// Compares the trip's local shareable photos/videos against the target Shared Album completely off `@MainActor`,
+    /// and automatically removes already-shared items from the staging album so it stays clean.
+    func refreshSharedAlbumDiff(
+        tripStore: TripStore,
+        sharedAlbumID: String,
+        sharedAlbumTitle: String
+    ) {
+        guard isAuthorized, !sharedAlbumID.isEmpty else {
+            sharedAlbumMissingSummary = nil
+            isCheckingSharedAlbumDiff = false
+            return
+        }
+
+        let localItems = tripStore.localLibraryItems
+        let rawMode = tripStore.applePhotosRawMode
+        var linkedIDByPath: [String: String] = [:]
+        for item in localItems {
+            if let linked = tripStore.itemMetadata(for: item.relativePath).applePhotosAssetID, !linked.isEmpty {
+                linkedIDByPath[item.relativePath] = linked
+            }
+        }
+        let linkedSnapshot = linkedIDByPath
+
+        sharedDiffTask?.cancel()
+        isCheckingSharedAlbumDiff = true
+
+        sharedDiffTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let diff = Self.computeSharedAlbumDiffSync(
+                localItems: localItems,
+                rawMode: rawMode,
+                linkedAssetIDByPath: linkedSnapshot,
+                sharedAlbumID: sharedAlbumID,
+                sharedAlbumTitle: sharedAlbumTitle
+            )
+            guard !Task.isCancelled else { return }
+
+            // Auto-clean items in the staging album that have already been dragged into the Shared Album
+            var cleanedCount = 0
+            if let diff {
+                cleanedCount = await Self.cleanupAlreadySharedInStagingAlbum(
+                    stagingAlbumName: diff.stagingAlbumName,
+                    sharedIDs: diff.sharedIDs,
+                    sharedBuckets: diff.sharedBuckets
+                )
+            }
+            guard !Task.isCancelled else { return }
+
+            let summary = diff.map {
+                SharedAlbumMissingSummary(
+                    sharedAlbumID: sharedAlbumID,
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: $0.stagingAlbumName,
+                    missingItems: $0.missingItems,
+                    alreadyInSharedCount: $0.alreadyInSharedCount,
+                    totalShareableLocalCount: $0.totalShareableLocalCount,
+                    cleanedFromStagingCount: cleanedCount
+                )
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.sharedAlbumMissingSummary = summary
+                self.isCheckingSharedAlbumDiff = false
+            }
+        }
+    }
+
+    /// Collects ONLY the trip's local photos & videos that are NOT yet inside `sharedAlbumTitle`,
+    /// reuses already-uploaded Apple Photos originals (zero duplicates!), uploads any missing ones,
+    /// places them in the clean staging album `→ Teilen: <SharedAlbumTitle>`, and opens Apple Photos.
+    func stageMissingForSharedAlbum(
+        tripStore: TripStore,
+        sharedAlbumID: String,
+        sharedAlbumTitle: String,
+        openPhotosWhenDone: Bool = true
+    ) {
+        guard !isBusy else { return }
+        isStagingForSharedAlbum = true
+        cancelRequested = false
+
+        let localItems = tripStore.localLibraryItems
+        let rawMode = tripStore.applePhotosRawMode
+        let regularTargetAlbumName = tripStore.effectiveApplePhotosAlbumName
+        var linkedIDByPath: [String: String] = [:]
+        for item in localItems {
+            if let linked = tripStore.itemMetadata(for: item.relativePath).applePhotosAssetID, !linked.isEmpty {
+                linkedIDByPath[item.relativePath] = linked
+            }
+        }
+        let linkedSnapshot = linkedIDByPath
+
+        uploadTask = Task { [weak self] in
+            guard let self else { return }
+            let authorized = await self.requestAccessIfNeeded()
+            guard authorized else {
+                self.isStagingForSharedAlbum = false
+                self.lastSharedAlbumStagingReport = SharedAlbumStagingOutcome(
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: Self.stagingAlbumName(forSharedAlbumTitle: sharedAlbumTitle),
+                    stagedCount: 0,
+                    totalInStagingAlbum: 0,
+                    uploadedNewCount: 0,
+                    cleanedAlreadySharedCount: 0,
+                    wasCancelled: false,
+                    errors: ["Kein Zugriff auf Apple Fotos."]
+                )
+                return
+            }
+
+            self.uploadProgress = ApplePhotosSyncProgress(
+                direction: .stageForSharedAlbum,
+                currentFilename: "Vergleiche mit «\(sharedAlbumTitle)»…",
+                completedCount: 0,
+                totalCount: max(1, localItems.count)
+            )
+
+            let diff = await Task.detached(priority: .userInitiated) {
+                Self.computeSharedAlbumDiffSync(
+                    localItems: localItems,
+                    rawMode: rawMode,
+                    linkedAssetIDByPath: linkedSnapshot,
+                    sharedAlbumID: sharedAlbumID,
+                    sharedAlbumTitle: sharedAlbumTitle
+                )
+            }.value
+
+            guard let diff else {
+                self.isStagingForSharedAlbum = false
+                self.uploadProgress = nil
+                self.lastSharedAlbumStagingReport = SharedAlbumStagingOutcome(
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: Self.stagingAlbumName(forSharedAlbumTitle: sharedAlbumTitle),
+                    stagedCount: 0,
+                    totalInStagingAlbum: 0,
+                    uploadedNewCount: 0,
+                    cleanedAlreadySharedCount: 0,
+                    wasCancelled: false,
+                    errors: ["Das Geteilte Album «\(sharedAlbumTitle)» wurde in Apple Fotos nicht gefunden."]
+                )
+                return
+            }
+
+            let stagingName = diff.stagingAlbumName
+            let cleanedCount = await Self.cleanupAlreadySharedInStagingAlbum(
+                stagingAlbumName: stagingName,
+                sharedIDs: diff.sharedIDs,
+                sharedBuckets: diff.sharedBuckets
+            )
+
+            guard !diff.missingItems.isEmpty else {
+                self.isStagingForSharedAlbum = false
+                self.uploadProgress = nil
+                self.sharedAlbumMissingSummary = SharedAlbumMissingSummary(
+                    sharedAlbumID: sharedAlbumID,
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: stagingName,
+                    missingItems: [],
+                    alreadyInSharedCount: diff.alreadyInSharedCount,
+                    totalShareableLocalCount: diff.totalShareableLocalCount,
+                    cleanedFromStagingCount: cleanedCount
+                )
+                self.lastSharedAlbumStagingReport = SharedAlbumStagingOutcome(
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: stagingName,
+                    stagedCount: 0,
+                    totalInStagingAlbum: 0,
+                    uploadedNewCount: 0,
+                    cleanedAlreadySharedCount: cleanedCount,
+                    wasCancelled: false,
+                    errors: []
+                )
+                return
+            }
+
+            var errors: [String] = []
+            let stagingAlbumID: String
+            do {
+                stagingAlbumID = try await self.findOrCreateRegularAlbum(named: stagingName)
+            } catch {
+                self.isStagingForSharedAlbum = false
+                self.uploadProgress = nil
+                self.lastSharedAlbumStagingReport = SharedAlbumStagingOutcome(
+                    sharedAlbumTitle: sharedAlbumTitle,
+                    stagingAlbumName: stagingName,
+                    stagedCount: 0,
+                    totalInStagingAlbum: 0,
+                    uploadedNewCount: 0,
+                    cleanedAlreadySharedCount: cleanedCount,
+                    wasCancelled: false,
+                    errors: ["Übergabe-Album «\(stagingName)» konnte nicht erstellt werden: \(error.localizedDescription)"]
+                )
+                return
+            }
+
+            let regularAlbumID: String?
+            if let cleaned = regularTargetAlbumName?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty {
+                regularAlbumID = try? await self.findOrCreateRegularAlbum(named: cleaned)
+            } else {
+                regularAlbumID = nil
+            }
+
+            // Snapshot what's already inside the staging album + 1-shot batch index of personal library matches
+            let missingItems = diff.missingItems
+            let (existingStagedIDs, personalMatchIDByRelPath) = await Task.detached(priority: .userInitiated) {
+                Self.indexPersonalMatchesForStagingSync(
+                    missingItems: missingItems,
+                    linkedAssetIDByPath: linkedSnapshot,
+                    stagingAlbumID: stagingAlbumID
+                )
+            }.value
+
+            var assetIDsToAddToStaging: [String] = []
+            var uploadedNewCount = 0
+            var wasCancelled = false
+            let total = missingItems.count
+
+            for (idx, item) in missingItems.enumerated() {
+                if self.cancelRequested || Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .stageForSharedAlbum,
+                    currentFilename: item.filename,
+                    completedCount: idx,
+                    totalCount: total
+                )
+
+                if let matchedID = personalMatchIDByRelPath[item.relativePath] {
+                    tripStore.setApplePhotosAssetID(matchedID, for: item.relativePath)
+                    if !existingStagedIDs.contains(matchedID) {
+                        assetIDsToAddToStaging.append(matchedID)
+                    }
+                } else {
+                    // Not yet in Apple Photos at all -> upload once cleanly (without creating duplicates)
+                    let prepared = PreparedPhotoAsset(
+                        displayFilename: item.filename,
+                        mediaKind: item.mediaKind,
+                        primaryURL: item.url,
+                        alternateRawURL: nil,
+                        captureDate: item.captureDate,
+                        isFavorite: tripStore.isFavorite(relativePath: item.relativePath),
+                        coveredRelativePaths: [item.relativePath]
+                    )
+                    do {
+                        if let createdID = try await self.performSingleAssetImport(prepared, albumLocalIdentifier: regularAlbumID) {
+                            uploadedNewCount += 1
+                            tripStore.recordApplePhotosSynced(
+                                relativePaths: [item.relativePath],
+                                uploadedAssetIDs: [createdID]
+                            )
+                            assetIDsToAddToStaging.append(createdID)
+                        }
+                    } catch is CancellationError {
+                        wasCancelled = true
+                        break
+                    } catch {
+                        errors.append("\(item.filename): \(error.localizedDescription)")
+                    }
+                }
+
+                self.uploadProgress = ApplePhotosSyncProgress(
+                    direction: .stageForSharedAlbum,
+                    currentFilename: item.filename,
+                    completedCount: idx + 1,
+                    totalCount: total
+                )
+            }
+
+            // Add all collected missing PHAssets to the staging album in one fast PhotoKit batch transaction
+            var addedToStagingCount = 0
+            if !assetIDsToAddToStaging.isEmpty {
+                let uniqueToAdd = Array(NSOrderedSet(array: assetIDsToAddToStaging)) as? [String] ?? assetIDsToAddToStaging
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        guard let stagingCol = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [stagingAlbumID], options: nil).firstObject,
+                              let changeReq = PHAssetCollectionChangeRequest(for: stagingCol)
+                        else { return }
+                        let assets = PHAsset.fetchAssets(withLocalIdentifiers: uniqueToAdd, options: nil)
+                        if assets.count > 0 {
+                            changeReq.addAssets(assets)
+                        }
+                    }
+                    addedToStagingCount = uniqueToAdd.count
+                } catch {
+                    errors.append("Hinzufügen zum Übergabe-Album fehlgeschlagen: \(error.localizedDescription)")
+                }
+            }
+
+            let finalTotalInStaging: Int = await Task.detached(priority: .utility) {
+                guard let col = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [stagingAlbumID], options: nil).firstObject else {
+                    return 0
+                }
+                return PHAsset.fetchAssets(in: col, options: nil).count
+            }.value
+
+            self.loadAllAlbums(force: true)
+            self.isStagingForSharedAlbum = false
+            self.uploadProgress = nil
+            self.sharedAlbumMissingSummary = SharedAlbumMissingSummary(
+                sharedAlbumID: sharedAlbumID,
+                sharedAlbumTitle: sharedAlbumTitle,
+                stagingAlbumName: stagingName,
+                missingItems: diff.missingItems,
+                alreadyInSharedCount: diff.alreadyInSharedCount,
+                totalShareableLocalCount: diff.totalShareableLocalCount,
+                cleanedFromStagingCount: cleanedCount
+            )
+            self.lastSharedAlbumStagingReport = SharedAlbumStagingOutcome(
+                sharedAlbumTitle: sharedAlbumTitle,
+                stagingAlbumName: stagingName,
+                stagedCount: addedToStagingCount,
+                totalInStagingAlbum: finalTotalInStaging,
+                uploadedNewCount: uploadedNewCount,
+                cleanedAlreadySharedCount: cleanedCount,
+                wasCancelled: wasCancelled,
+                errors: errors
+            )
+
+            if openPhotosWhenDone && !wasCancelled && finalTotalInStaging > 0 {
+                self.openApplePhotosApp()
+            }
+        }
+    }
+
+    private struct SharedAssetSignature: Sendable {
+        let mediaKind: MediaKind
+        let date: Date
+        let aspect: Double
+        let duration: Double
+    }
+
+    private struct SharedAlbumDiffPayload: Sendable {
+        let stagingAlbumName: String
+        let missingItems: [LibraryMediaItem]
+        let alreadyInSharedCount: Int
+        let totalShareableLocalCount: Int
+        let sharedIDs: Set<String>
+        let sharedBuckets: [Int64: [SharedAssetSignature]]
+    }
+
+    private nonisolated static func computeSharedAlbumDiffSync(
+        localItems: [LibraryMediaItem],
+        rawMode: ApplePhotosRawMode,
+        linkedAssetIDByPath: [String: String],
+        sharedAlbumID: String,
+        sharedAlbumTitle: String
+    ) -> SharedAlbumDiffPayload? {
+        guard let sharedCollection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [sharedAlbumID], options: nil).firstObject else {
+            return nil
+        }
+
+        let sharedFetch = PHAsset.fetchAssets(in: sharedCollection, options: nil)
+        var sharedAssets: [PHAsset] = []
+        sharedAssets.reserveCapacity(sharedFetch.count)
+        sharedFetch.enumerateObjects { asset, _, _ in
+            if asset.mediaType == .image || asset.mediaType == .video {
+                sharedAssets.append(asset)
+            }
+        }
+
+        let highResBySharedID = batchResolveHigherResolutionLibraryMatches(for: sharedAssets)
+
+        var sharedIDs = Set<String>()
+        sharedIDs.reserveCapacity(sharedAssets.count * 2)
+        var sharedBuckets: [Int64: [SharedAssetSignature]] = [:]
+        sharedBuckets.reserveCapacity(sharedAssets.count)
+
+        for asset in sharedAssets {
+            sharedIDs.insert(asset.localIdentifier)
+            if let highRes = highResBySharedID[asset.localIdentifier] {
+                sharedIDs.insert(highRes.localIdentifier)
+            }
+            if let dt = asset.creationDate {
+                let bucket = Int64(floor(dt.timeIntervalSince1970 / 3.0))
+                let kind: MediaKind = asset.mediaType == .video ? .video : .photo
+                let aspect = asset.pixelHeight > 0 ? Double(asset.pixelWidth) / Double(asset.pixelHeight) : 0
+                sharedBuckets[bucket, default: []].append(
+                    SharedAssetSignature(mediaKind: kind, date: dt, aspect: aspect, duration: asset.duration)
+                )
+            }
+        }
+
+        // Filter out duplicate RAW files alongside paired JPEGs (and skip RAWs when rawMode == .skipRaw)
+        var nonRawPhotoKeys = Set<String>()
+        for item in localItems where item.mediaKind == .photo && !item.isRaw {
+            let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+            nonRawPhotoKeys.insert("\(item.dayKey)|\(stem)")
+        }
+
+        var shareableLocals: [LibraryMediaItem] = []
+        shareableLocals.reserveCapacity(localItems.count)
+        for item in localItems {
+            if item.mediaKind == .photo && item.isRaw {
+                if rawMode == .skipRaw { continue }
+                let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+                if nonRawPhotoKeys.contains("\(item.dayKey)|\(stem)") { continue }
+            }
+            shareableLocals.append(item)
+        }
+
+        var missing: [LibraryMediaItem] = []
+        var alreadyInShared = 0
+
+        for item in shareableLocals {
+            if let linkedID = linkedAssetIDByPath[item.relativePath], sharedIDs.contains(linkedID) {
+                alreadyInShared += 1
+                continue
+            }
+
+            let centerBucket = Int64(floor(item.captureDate.timeIntervalSince1970 / 3.0))
+            let itemAspect: Double = {
+                if let w = item.exif.width, let h = item.exif.height, w > 0, h > 0 {
+                    return Double(w) / Double(h)
+                }
+                return 0
+            }()
+            let itemDuration = item.exif.duration ?? 0
+
+            var matched = false
+            for offset in -1...1 {
+                guard let candidates = sharedBuckets[centerBucket + Int64(offset)] else { continue }
+                for sig in candidates {
+                    guard sig.mediaKind == item.mediaKind else { continue }
+                    guard abs(sig.date.timeIntervalSince(item.captureDate)) <= 4.0 else { continue }
+                    if item.mediaKind == .video {
+                        if sig.duration > 0 && itemDuration > 0 && abs(sig.duration - itemDuration) > 1.8 {
+                            continue
+                        }
+                    } else if sig.aspect > 0 && itemAspect > 0 {
+                        // Allow rotated or minor crop variance
+                        let directDiff = abs(sig.aspect - itemAspect)
+                        let invertedDiff = abs(sig.aspect - (1.0 / itemAspect))
+                        if min(directDiff, invertedDiff) > 0.14 {
+                            continue
+                        }
+                    }
+                    matched = true
+                    break
+                }
+                if matched { break }
+            }
+
+            if matched {
+                alreadyInShared += 1
+            } else {
+                missing.append(item)
+            }
+        }
+
+        return SharedAlbumDiffPayload(
+            stagingAlbumName: stagingAlbumName(forSharedAlbumTitle: sharedAlbumTitle),
+            missingItems: missing,
+            alreadyInSharedCount: alreadyInShared,
+            totalShareableLocalCount: shareableLocals.count,
+            sharedIDs: sharedIDs,
+            sharedBuckets: sharedBuckets
+        )
+    }
+
+    private nonisolated static func cleanupAlreadySharedInStagingAlbum(
+        stagingAlbumName: String,
+        sharedIDs: Set<String>,
+        sharedBuckets: [Int64: [SharedAssetSignature]]
+    ) async -> Int {
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "localizedTitle == %@", stagingAlbumName)
+        guard let stagingCol = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options).firstObject else {
+            return 0
+        }
+
+        let stagedFetch = PHAsset.fetchAssets(in: stagingCol, options: nil)
+        guard stagedFetch.count > 0 else { return 0 }
+
+        var toRemoveFromAlbum: [PHAsset] = []
+        stagedFetch.enumerateObjects { asset, _, _ in
+            if sharedIDs.contains(asset.localIdentifier) {
+                toRemoveFromAlbum.append(asset)
+                return
+            }
+            guard let dt = asset.creationDate else { return }
+            let kind: MediaKind = asset.mediaType == .video ? .video : .photo
+            let aspect = asset.pixelHeight > 0 ? Double(asset.pixelWidth) / Double(asset.pixelHeight) : 0
+            let centerBucket = Int64(floor(dt.timeIntervalSince1970 / 3.0))
+
+            for offset in -1...1 {
+                guard let candidates = sharedBuckets[centerBucket + Int64(offset)] else { continue }
+                let hit = candidates.contains { sig in
+                    guard sig.mediaKind == kind, abs(sig.date.timeIntervalSince(dt)) <= 4.0 else { return false }
+                    if kind == .video {
+                        return sig.duration <= 0 || asset.duration <= 0 || abs(sig.duration - asset.duration) <= 1.8
+                    }
+                    if sig.aspect > 0 && aspect > 0 {
+                        return min(abs(sig.aspect - aspect), abs(sig.aspect - (1.0 / aspect))) <= 0.14
+                    }
+                    return true
+                }
+                if hit {
+                    toRemoveFromAlbum.append(asset)
+                    return
+                }
+            }
+        }
+
+        guard !toRemoveFromAlbum.isEmpty else { return 0 }
+        let removeIDs = toRemoveFromAlbum.map(\.localIdentifier)
+        let stagingID = stagingCol.localIdentifier
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                guard let col = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [stagingID], options: nil).firstObject,
+                      let req = PHAssetCollectionChangeRequest(for: col)
+                else { return }
+                let targets = PHAsset.fetchAssets(withLocalIdentifiers: removeIDs, options: nil)
+                if targets.count > 0 {
+                    req.removeAssets(targets)
+                }
+            }
+            return removeIDs.count
+        } catch {
+            return 0
+        }
+    }
+
+    private nonisolated static func indexPersonalMatchesForStagingSync(
+        missingItems: [LibraryMediaItem],
+        linkedAssetIDByPath: [String: String],
+        stagingAlbumID: String
+    ) -> (existingStagedIDs: Set<String>, personalMatchIDByRelPath: [String: String]) {
+        var existingStagedIDs = Set<String>()
+        if let stagingCol = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [stagingAlbumID], options: nil).firstObject {
+            let res = PHAsset.fetchAssets(in: stagingCol, options: nil)
+            res.enumerateObjects { asset, _, _ in
+                existingStagedIDs.insert(asset.localIdentifier)
+            }
+        }
+
+        var matchedByRelPath: [String: String] = [:]
+        guard !missingItems.isEmpty else { return (existingStagedIDs, matchedByRelPath) }
+
+        // 1. Direct stored ID lookup first
+        let storedIDs = missingItems.compactMap { linkedAssetIDByPath[$0.relativePath] }
+        var validDirectIDs = Set<String>()
+        if !storedIDs.isEmpty {
+            let directRes = PHAsset.fetchAssets(withLocalIdentifiers: storedIDs, options: nil)
+            directRes.enumerateObjects { asset, _, _ in
+                if asset.canPerform(.properties) {
+                    validDirectIDs.insert(asset.localIdentifier)
+                }
+            }
+        }
+
+        var unmatched: [LibraryMediaItem] = []
+        for item in missingItems {
+            if let linked = linkedAssetIDByPath[item.relativePath], validDirectIDs.contains(linked) {
+                matchedByRelPath[item.relativePath] = linked
+            } else {
+                unmatched.append(item)
+            }
+        }
+
+        guard !unmatched.isEmpty else { return (existingStagedIDs, matchedByRelPath) }
+
+        // 2. Single date-bounded batch query across the user's personal Photos library
+        let dates = unmatched.map(\.captureDate)
+        let minDate = (dates.min() ?? Date()).addingTimeInterval(-5.0)
+        let maxDate = (dates.max() ?? Date()).addingTimeInterval(5.0)
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "(mediaType == %d OR mediaType == %d) AND creationDate >= %@ AND creationDate <= %@",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue,
+            minDate as NSDate,
+            maxDate as NSDate
+        )
+        let libraryFetch = PHAsset.fetchAssets(with: options)
+        var buckets: [Int64: [PHAsset]] = [:]
+        libraryFetch.enumerateObjects { asset, _, _ in
+            guard asset.canPerform(.properties), let dt = asset.creationDate else { return }
+            let bucket = Int64(floor(dt.timeIntervalSince1970 / 3.0))
+            buckets[bucket, default: []].append(asset)
+        }
+
+        for item in unmatched {
+            let targetType: PHAssetMediaType = item.mediaKind == .video ? .video : .image
+            let centerBucket = Int64(floor(item.captureDate.timeIntervalSince1970 / 3.0))
+            let itemDuration = item.exif.duration ?? 0
+            let stem = (item.filename as NSString).deletingPathExtension.lowercased()
+
+            var candidates: [PHAsset] = []
+            for offset in -1...1 {
+                guard let list = buckets[centerBucket + Int64(offset)] else { continue }
+                for cand in list where cand.mediaType == targetType {
+                    guard let dt = cand.creationDate, abs(dt.timeIntervalSince(item.captureDate)) <= 3.5 else { continue }
+                    if item.mediaKind == .video && itemDuration > 0 && cand.duration > 0 && abs(cand.duration - itemDuration) > 1.8 {
+                        continue
+                    }
+                    candidates.append(cand)
+                }
+            }
+
+            guard !candidates.isEmpty else { continue }
+            if candidates.count == 1 {
+                matchedByRelPath[item.relativePath] = candidates[0].localIdentifier
+            } else if let nameHit = candidates.first(where: {
+                (cachedOriginalFilename(for: $0) as NSString).deletingPathExtension.lowercased() == stem
+            }) {
+                matchedByRelPath[item.relativePath] = nameHit.localIdentifier
+            } else if let closest = candidates.min(by: {
+                abs(($0.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+                    < abs(($1.creationDate ?? .distantPast).timeIntervalSince(item.captureDate))
+            }) {
+                matchedByRelPath[item.relativePath] = closest.localIdentifier
+            }
+        }
+
+        return (existingStagedIDs, matchedByRelPath)
     }
 
     // MARK: - Upload Local Files TO Apple Photos
