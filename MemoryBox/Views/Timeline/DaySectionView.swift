@@ -279,7 +279,7 @@ struct DaySectionView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Medien dieses Tages teilen (z. B. Geteilte Alben)")
+                .help("Medien dieses Tages teilen (AirDrop, Nachrichten, …)")
 
                 // Compact consolidated Day Actions menu (replaces noisy row of buttons on every day)
                 Menu {

@@ -188,6 +188,25 @@ struct CommandPaletteView: View {
             icon: "photo.badge.plus"
         ) { onOpenApplePhotosPicker() })
 
+        if let sharedAlbum = applePhotos.defaultSharedAlbumOption(for: tripStore),
+           !tripStore.localLibraryItems.isEmpty
+        {
+            list.append(CommandPaletteAction(
+                id: "act-stage-shared-album",
+                category: "Apple Fotos",
+                title: "Fehlende Medien für «\(sharedAlbum.title)» bereitstellen",
+                subtitle: "Sammelt fehlende Fotos & Videos im Übergabe-Album & öffnet Apple Fotos",
+                icon: "tray.and.arrow.up.fill"
+            ) {
+                applePhotos.stageMissingForSharedAlbum(
+                    tripStore: tripStore,
+                    sharedAlbumID: sharedAlbum.id,
+                    sharedAlbumTitle: sharedAlbum.title,
+                    openPhotosWhenDone: true
+                )
+            })
+        }
+
         list.append(CommandPaletteAction(
             id: "act-fav-sync",
             category: "Apple Fotos",

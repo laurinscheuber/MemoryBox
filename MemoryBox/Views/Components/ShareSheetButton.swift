@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Presents macOS's native `NSSharingServicePicker` (including «Geteilte Alben» / Shared Albums,
-/// «Zu Fotos hinzufügen», AirDrop, etc.) anchored cleanly to a SwiftUI button.
+/// Presents macOS's native `NSSharingServicePicker` (AirDrop, Nachrichten, Mail, etc.)
+/// anchored cleanly to a SwiftUI button.
 /// Supports both local file URLs and cloud-streamed Apple Photos items (exporting temporary copies on demand).
 struct ShareSheetButton<Label: View>: View {
     private let localURLsProvider: (() -> [URL])?
@@ -134,6 +134,7 @@ struct ApplePhotosSettingsPopover: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var customAlbumName: String = ""
+    @State private var selectedHandoffSharedAlbumID: String = ""
     @State private var showingConvertToPhotosSheet: Bool = false
     @State private var showingConfirmDownloadLocalAlert: Bool = false
 
@@ -160,6 +161,13 @@ struct ApplePhotosSettingsPopover: View {
                 // SECTION 2: Bidirectional Conversion (Local <-> Apple Photos)
                 storageConversionSection
 
+                if !applePhotos.sharedAlbumOptions.isEmpty && !tripStore.localLibraryItems.isEmpty {
+                    Divider()
+
+                    // SECTION 2B: 1-Click Shared Album Diff & Staging Handoff
+                    sharedAlbumHandoffSection
+                }
+
                 Divider()
 
                 // SECTION 3: MemoryBox -> Apple Photos (Upload)
@@ -177,6 +185,15 @@ struct ApplePhotosSettingsPopover: View {
         .onAppear {
             applePhotos.refreshAuthorizationStatus()
             applePhotos.refreshPendingPullCount(tripStore: tripStore)
+            initializeSharedAlbumHandoff()
+        }
+        .onChange(of: applePhotos.sharedAlbumOptions) { _, _ in
+            if selectedHandoffSharedAlbumID.isEmpty {
+                initializeSharedAlbumHandoff()
+            }
+        }
+        .onChange(of: selectedHandoffSharedAlbumID) { _, newID in
+            refreshSelectedSharedAlbumDiff(albumID: newID)
         }
         .sheet(isPresented: $showingConvertToPhotosSheet) {
             TripConvertToApplePhotosSheet(
@@ -228,6 +245,7 @@ struct ApplePhotosSettingsPopover: View {
                     } else {
                         applePhotos.refreshPendingPullCount(tripStore: tripStore)
                     }
+                    refreshSelectedSharedAlbumDiff(albumID: selectedHandoffSharedAlbumID)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -434,6 +452,135 @@ struct ApplePhotosSettingsPopover: View {
         }
     }
 
+    // MARK: - Section 2B: 1-Click Shared Album Handoff (Diff + Staging Album)
+
+    private var selectedHandoffSharedAlbum: ApplePhotosAlbumOption? {
+        if let match = applePhotos.sharedAlbumOptions.first(where: { $0.id == selectedHandoffSharedAlbumID }) {
+            return match
+        }
+        return applePhotos.defaultSharedAlbumOption(for: tripStore)
+    }
+
+    private var sharedAlbumHandoffSection: some View {
+        let targetAlbum = selectedHandoffSharedAlbum
+        let summary = (applePhotos.sharedAlbumMissingSummary?.sharedAlbumID == targetAlbum?.id)
+            ? applePhotos.sharedAlbumMissingSummary
+            : nil
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Geteiltes Album abgleichen", systemImage: "person.2.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if applePhotos.isCheckingSharedAlbumDiff {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if let targetAlbum {
+                    Button {
+                        applePhotos.refreshSharedAlbumDiff(
+                            tripStore: tripStore,
+                            sharedAlbumID: targetAlbum.id,
+                            sharedAlbumTitle: targetAlbum.title
+                        )
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Fehlende Medien erneut mit «\(targetAlbum.title)» vergleichen")
+                }
+            }
+
+            if applePhotos.sharedAlbumOptions.count > 1 {
+                Picker("Geteiltes Album", selection: $selectedHandoffSharedAlbumID) {
+                    ForEach(applePhotos.sharedAlbumOptions) { album in
+                        Label(album.title, systemImage: "person.2.fill").tag(album.id)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            if let targetAlbum {
+                if let summary {
+                    if summary.missingCount > 0 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(.orange)
+                            Text("\(summary.missingCount) von \(summary.totalShareableLocalCount) lokalen Medien fehlen noch in «\(targetAlbum.title)»")
+                                .font(.caption.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Button {
+                            dismiss()
+                            applePhotos.stageMissingForSharedAlbum(
+                                tripStore: tripStore,
+                                sharedAlbumID: targetAlbum.id,
+                                sharedAlbumTitle: targetAlbum.title,
+                                openPhotosWhenDone: true
+                            )
+                        } label: {
+                            Label(
+                                "\(summary.missingCount) fehlende bereitstellen & Fotos öffnen",
+                                systemImage: "tray.and.arrow.up.fill"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(applePhotos.isBusy)
+
+                        Text("Sammelt nur fehlende Medien (ohne Duplikate) im Album «\(summary.stagingAlbumName)». In Apple Fotos dort ⌘A drücken & aufs Geteilte Album ziehen — danach räumt MemoryBox es automatisch auf.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            Text("Alle \(summary.totalShareableLocalCount) lokalen Medien sind bereits in «\(targetAlbum.title)».")
+                                .font(.caption.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if summary.cleanedFromStagingCount > 0 {
+                            Text("\(summary.cleanedFromStagingCount) bereits geteilte Einträge wurden automatisch aus «\(summary.stagingAlbumName)» aufgeräumt.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Text(applePhotos.isCheckingSharedAlbumDiff
+                        ? "Vergleiche lokale Medien mit «\(targetAlbum.title)»…"
+                        : "Prüft, welche lokalen Fotos & Videos noch nicht in «\(targetAlbum.title)» sind.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func initializeSharedAlbumHandoff() {
+        if let preferred = applePhotos.defaultSharedAlbumOption(for: tripStore) {
+            if selectedHandoffSharedAlbumID != preferred.id {
+                selectedHandoffSharedAlbumID = preferred.id
+            } else {
+                refreshSelectedSharedAlbumDiff(albumID: preferred.id)
+            }
+        }
+    }
+
+    private func refreshSelectedSharedAlbumDiff(albumID: String) {
+        guard !albumID.isEmpty,
+              !tripStore.localLibraryItems.isEmpty,
+              let album = applePhotos.sharedAlbumOptions.first(where: { $0.id == albumID })
+        else { return }
+        applePhotos.refreshSharedAlbumDiff(
+            tripStore: tripStore,
+            sharedAlbumID: album.id,
+            sharedAlbumTitle: album.title
+        )
+    }
+
     // MARK: - Section 3: Upload TO Apple Photos
 
     private var uploadToPhotosSection: some View {
@@ -476,6 +623,11 @@ struct ApplePhotosSettingsPopover: View {
                     .controlSize(.small)
                     .disabled(customAlbumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+
+                Text("Apple erlaubt direkten Upload per API nur in eigene Alben (nicht in Geteilte Alben). Für Geteilte Alben nutze oben «Geteiltes Album abgleichen».")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -514,18 +666,6 @@ struct ApplePhotosSettingsPopover: View {
                     }
                     .buttonStyle(.bordered)
                     .help("Apple Fotos öffnen")
-                }
-
-                if !tripStore.localLibraryItems.isEmpty {
-                    ShareSheetButton(
-                        items: { tripStore.localLibraryItems.map(\.url) },
-                        disabled: tripStore.localLibraryItems.isEmpty
-                    ) {
-                        Label("Lokale Medien in Geteiltes Album teilen…", systemImage: "person.2.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .help("Öffnet das macOS-Teilen-Menü (inkl. Geteilte Alben), da Apple direkten API-Upload in Geteilte Alben sperrt.")
                 }
             }
         }

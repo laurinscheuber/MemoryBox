@@ -374,7 +374,7 @@ struct LibraryLightboxView: View {
                         .background(.white.opacity(0.14), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Teilen (z. B. «Geteilte Alben»)")
+                .help("Teilen (AirDrop, Nachrichten, …)")
 
                 if item.mediaKind == .photo && !isCompact {
                     Button {

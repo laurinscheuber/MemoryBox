@@ -161,6 +161,29 @@ struct IngestView: View {
                 if viewModel.isExecuting, let progress = viewModel.progress {
                     progressBanner(progress)
                     Divider()
+                } else if applePhotos.isStagingForSharedAlbum, let photoProgress = applePhotos.uploadProgress {
+                    HStack(spacing: 12) {
+                        ProgressView(value: photoProgress.fractionCompleted)
+                            .progressViewStyle(.linear)
+                            .frame(maxWidth: 280)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(photoProgress.direction.title) (\(photoProgress.completedCount)/\(photoProgress.totalCount))")
+                                .font(.subheadline.weight(.medium))
+                            Text(photoProgress.currentFilename)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Abbrechen", role: .cancel) {
+                            applePhotos.cancelCurrentUpload()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.accentColor.opacity(0.08))
+                    Divider()
                 } else if !viewModel.recentlyImportedURLs.isEmpty {
                     recentlyImportedShareBanner
                     Divider()
@@ -454,26 +477,53 @@ struct IngestView: View {
 
     private var recentlyImportedShareBanner: some View {
         let shareURLs = ApplePhotosService.shareableURLs(from: viewModel.recentlyImportedURLs)
-        return HStack(spacing: 12) {
+        let targetSharedAlbum = applePhotos.defaultSharedAlbumOption(for: tripStore)
+        return HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-            Text("\(viewModel.recentlyImportedURLs.count) Dateien erfolgreich importiert — bereit für dein Geteiltes Album:")
-                .font(.subheadline)
+
+            if let sharedAlbum = targetSharedAlbum {
+                Text("\(viewModel.recentlyImportedURLs.count) Dateien importiert — bereit fürs Übergabe-Album zu «\(sharedAlbum.title)»:")
+                    .font(.subheadline)
+                    .lineLimit(1)
+            } else {
+                Text("\(viewModel.recentlyImportedURLs.count) Dateien erfolgreich importiert:")
+                    .font(.subheadline)
+            }
+
             Spacer()
 
-            ShareSheetButton(items: { shareURLs }, disabled: shareURLs.isEmpty) {
-                Label("In Geteiltes Album teilen…", systemImage: "square.and.arrow.up")
+            if let sharedAlbum = targetSharedAlbum {
+                Button {
+                    applePhotos.stageMissingForSharedAlbum(
+                        tripStore: tripStore,
+                        sharedAlbumID: sharedAlbum.id,
+                        sharedAlbumTitle: sharedAlbum.title,
+                        openPhotosWhenDone: true
+                    )
+                } label: {
+                    Label("Für «\(sharedAlbum.title)» bereitstellen", systemImage: "tray.and.arrow.up.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(applePhotos.isBusy)
+                .help("Legt nur die noch fehlenden Medien im Übergabe-Album in Apple Fotos ab und öffnet Apple Fotos (dort ⌘A & aufs Geteilte Album ziehen).")
+            } else {
+                Button {
+                    applePhotos.openApplePhotosApp()
+                } label: {
+                    Label("Apple Fotos öffnen", systemImage: "photo.on.rectangle.angled")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
 
-            Button {
-                applePhotos.openApplePhotosApp()
-            } label: {
-                Label("Apple Fotos öffnen", systemImage: "photo.on.rectangle.angled")
+            ShareSheetButton(items: { shareURLs }, disabled: shareURLs.isEmpty) {
+                Label("Teilen…", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("Per AirDrop oder Nachrichten teilen")
 
             Button {
                 viewModel.dismissRecentlyImportedBanner()

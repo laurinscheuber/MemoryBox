@@ -67,6 +67,27 @@ struct ContentView: View {
             .onChange(of: backupService.lastReport?.id) { _, _ in
                 handleBackupToast()
             }
+            .onChange(of: applePhotos.lastSharedAlbumStagingReport?.id) { _, _ in
+                handleSharedAlbumStagingToast()
+            }
+            .alert(
+                "Übergabe an Geteiltes Album mit Hinweisen",
+                isPresented: Binding(
+                    get: { !(applePhotos.lastSharedAlbumStagingReport?.errors.isEmpty ?? true) },
+                    set: { if !$0 { applePhotos.lastSharedAlbumStagingReport = nil } }
+                ),
+                presenting: applePhotos.lastSharedAlbumStagingReport
+            ) { _ in
+                Button("Apple Fotos öffnen") {
+                    applePhotos.lastSharedAlbumStagingReport = nil
+                    applePhotos.openApplePhotosApp()
+                }
+                Button("OK", role: .cancel) {
+                    applePhotos.lastSharedAlbumStagingReport = nil
+                }
+            } message: { report in
+                Text(sharedAlbumStagingMessage(report))
+            }
             .alert(
                 "Drag & Drop Import mit Hinweisen",
                 isPresented: Binding(
@@ -614,6 +635,41 @@ struct ContentView: View {
             style: .success
         )
         backupService.lastReport = nil
+    }
+
+    private func handleSharedAlbumStagingToast() {
+        guard let report = applePhotos.lastSharedAlbumStagingReport, report.errors.isEmpty else { return }
+        if report.wasCancelled {
+            toastManager.show("Bereitstellung abgebrochen", icon: "xmark.circle", style: .info)
+        } else if report.totalInStagingAlbum > 0 {
+            toastManager.show(
+                "\(report.totalInStagingAlbum) Medien bereit in «\(report.stagingAlbumName)» — in Fotos ⌘A & auf «\(report.sharedAlbumTitle)» ziehen",
+                icon: "tray.and.arrow.up.fill",
+                style: .success,
+                actionTitle: "Fotos öffnen",
+                action: { applePhotos.openApplePhotosApp() }
+            )
+        } else {
+            toastManager.show(
+                "Alle lokalen Medien sind bereits in «\(report.sharedAlbumTitle)» ✓",
+                icon: "checkmark.circle.fill",
+                style: .success
+            )
+        }
+        applePhotos.lastSharedAlbumStagingReport = nil
+    }
+
+    private func sharedAlbumStagingMessage(_ report: SharedAlbumStagingOutcome) -> String {
+        var lines: [String] = []
+        if report.totalInStagingAlbum > 0 {
+            lines.append("\(report.totalInStagingAlbum) fehlende Medien liegen jetzt im Album «\(report.stagingAlbumName)» bereit.")
+            lines.append("Öffne in Apple Fotos links «\(report.stagingAlbumName)» → drücke ⌘A → ziehe sie auf «\(report.sharedAlbumTitle)».")
+        }
+        if !report.errors.isEmpty {
+            lines.append("\nHinweise (\(report.errors.count)):")
+            lines.append(contentsOf: report.errors.prefix(5))
+        }
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder
