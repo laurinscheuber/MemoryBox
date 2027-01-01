@@ -502,12 +502,12 @@ struct IngestView: View {
                         openPhotosWhenDone: true
                     )
                 } label: {
-                    Label("Für «\(sharedAlbum.title)» bereitstellen", systemImage: "tray.and.arrow.up.fill")
+                    Label("Übergabe-Album für «\(sharedAlbum.title)» füllen", systemImage: "tray.and.arrow.up.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(applePhotos.isBusy)
-                .help("Legt nur die noch fehlenden Medien im Übergabe-Album in Apple Fotos ab und öffnet Apple Fotos (dort ⌘A & aufs Geteilte Album ziehen).")
+                .help("Apple blockiert direkten Schreibzugriff auf Geteilte Alben. Legt nur fehlende Medien im Übergabe-Album «→ Teilen: \(sharedAlbum.title)» ab — in Fotos ⌘A drücken & aufs Geteilte Album ziehen.")
             } else {
                 Button {
                     applePhotos.openApplePhotosApp()
